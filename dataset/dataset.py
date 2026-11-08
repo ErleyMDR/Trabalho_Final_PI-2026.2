@@ -1,12 +1,13 @@
 from pathlib import Path
+from typing import Literal
 
 IMAGE_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"
 }
 
 
-def load_dataset(dataset_path: str):
-    dataset_path = Path(dataset_path)
+def load_dataset(dataset_path: str, *, sel: Literal["test", "train"]):
+    dataset_path = Path(dataset_path + "/" + sel)
 
     image_paths = []
     labels = []
