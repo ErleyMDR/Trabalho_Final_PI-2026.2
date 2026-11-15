@@ -1,7 +1,8 @@
 /images/massachusetts-roads/
 /dataset/massachusetts-roads/
 /dataset/massachusetts-roads-dataset/
-
+/dataset/output/
+*/__pycache__/
 
 .idea/
 .vscode/

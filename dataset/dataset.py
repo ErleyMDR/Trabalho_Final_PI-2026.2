@@ -10,7 +10,7 @@ IMAGE_EXTENSIONS = {
 }
 
 DATASET_FOLDER = os.path.dirname(os.path.realpath(__file__)) + "/massachusetts-roads-dataset"
-IMAGES_FOLDER = "massachusetts-roads-dataset/tiff"
+
 
 def download_dataset():
     import kagglehub

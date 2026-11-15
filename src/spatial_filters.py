@@ -1,10 +1,18 @@
 import numpy as np
 import math
 
-def sobel_magnitude(img):
+def sobel_features(img):
     img = np.asarray(img, dtype=np.float64)
 
-    padded = np.pad(img, pad_width=1, mode="constant")
+    if img.ndim != 2:
+        raise ValueError("A imagem deve estar em escala de cinza.")
+
+    # Aplica padding zero de 1 pixel à imagem.
+    padded = np.pad(
+        img,
+        pad_width=1,
+        mode="constant"
+    )
 
     a, b, c = padded[:-2, :-2], padded[:-2, 1:-1], padded[:-2, 2:]
     d, e, f = padded[1:-1, :-2], padded[1:-1, 1:-1], padded[1:-1, 2:]
@@ -13,7 +21,13 @@ def sobel_magnitude(img):
     gx = -a + c - 2*d + 2*f - g + i
     gy = -a - 2*b - c + g + 2*h + i
 
-    return np.sqrt(gx**2 + gy**2)
+    magnitude = np.sqrt(gx**2 + gy**2)
+
+    return gx, gy, magnitude
+
+def sobel_magnitude(img):
+    _, _, magnitude = sobel_features(img)
+    return magnitude
 
 
 # ============================================================
@@ -195,3 +209,233 @@ def gaussian_laplacian_filter(img, *, sigma=1.4):
         neighborhood=8,
         padding="constant"
     )
+
+
+# ============================================================
+#  FILTRO BILATERAL
+# ============================================================
+
+def bilateral_filter_color(
+        img,
+        *,
+        sigma_space=2.0,
+        sigma_color=25.0,
+        radius=None,
+        padding="reflect"
+):
+    """
+    Aplica filtro bilateral em uma imagem BGR.
+
+    A distância de intensidade considera conjuntamente
+    os três canais de cor.
+    """
+
+    img = np.asarray(img, dtype=np.float64)
+
+    if img.ndim != 3 or img.shape[2] != 3:
+
+        raise ValueError(
+            "A imagem deve possuir três canais BGR."
+        )
+
+    if sigma_space <= 0 or sigma_color <= 0:
+
+        raise ValueError(
+            "Os parâmetros sigma devem ser positivos."
+        )
+
+    if radius is None:
+
+        radius = int(np.ceil(2 * sigma_space))
+
+    if radius < 1:
+
+        raise ValueError(
+            "radius deve ser maior ou igual a 1."
+        )
+
+    height, width, _ = img.shape
+
+    padded = np.pad(
+        img,
+        pad_width=((radius, radius), (radius, radius), (0, 0)),
+        mode=padding
+    )
+
+    center = padded[
+        radius:radius + height,
+        radius:radius + width,
+        :
+    ]
+
+    weighted_sum = np.zeros_like(center)
+    weight_sum = np.zeros((height, width, 1), dtype=np.float64)
+
+    spatial_denominator = 2 * sigma_space**2
+    color_denominator = 2 * sigma_color**2
+
+    for dy in range(-radius, radius + 1):
+
+        for dx in range(-radius, radius + 1):
+
+            distance_squared = dx**2 + dy**2
+
+            spatial_weight = np.exp(
+                -distance_squared / spatial_denominator
+            )
+
+            neighbor = padded[
+                radius + dy:radius + dy + height,
+                radius + dx:radius + dx + width,
+                :
+            ]
+
+            color_distance_squared = np.sum(
+                (center - neighbor)**2,
+                axis=2,
+                keepdims=True
+            )
+
+            range_weight = np.exp(
+                -color_distance_squared / color_denominator
+            )
+
+            weight = spatial_weight * range_weight
+
+            weighted_sum += neighbor * weight
+            weight_sum += weight
+
+    result = weighted_sum / weight_sum
+
+    return result.astype(np.float32)
+
+# ============================================================
+#  FILTRO BILATERAL
+# ============================================================
+
+def bilateral_filter(
+        img,
+        *,
+        sigma_space=2.0,
+        sigma_color=25.0,
+        radius=None,
+        padding="reflect"
+):
+    """
+    Aplica o filtro bilateral manualmente em uma imagem grayscale.
+
+    Parameters
+    ----------
+    img : np.ndarray
+        Imagem em escala de cinza.
+
+    sigma_space : float
+        Desvio padrão espacial.
+
+    sigma_color : float
+        Desvio padrão da diferença de intensidade.
+
+    radius : int | None
+        Raio da vizinhança. Caso None, utiliza ceil(2 * sigma_space).
+
+    padding : str
+        Modo de padding utilizado pelo np.pad.
+
+    Returns
+    -------
+    np.ndarray
+        Imagem filtrada em float32.
+    """
+
+    img = np.asarray(img, dtype=np.float64)
+
+    if img.ndim != 2:
+        raise ValueError(
+            "A imagem deve estar em escala de cinza."
+        )
+
+    if sigma_space <= 0:
+        raise ValueError("sigma_space deve ser positivo.")
+
+    if sigma_color <= 0:
+        raise ValueError("sigma_color deve ser positivo.")
+
+    if radius is None:
+        radius = int(np.ceil(2 * sigma_space))
+
+    if radius < 1:
+        raise ValueError("radius deve ser maior ou igual a 1.")
+
+    height, width = img.shape
+
+    # --------------------------------------------------------
+    # Padding
+    # --------------------------------------------------------
+
+    padded = np.pad(
+        img,
+        pad_width=radius,
+        mode=padding
+    )
+
+    # Região central da imagem.
+    center = padded[
+        radius:radius + height,
+        radius:radius + width
+    ]
+
+    # Acumuladores da soma ponderada.
+    weighted_sum = np.zeros_like(center)
+    weight_sum = np.zeros_like(center)
+
+    # --------------------------------------------------------
+    # Parâmetros dos pesos gaussianos
+    # --------------------------------------------------------
+
+    spatial_denominator = 2 * sigma_space**2
+    color_denominator = 2 * sigma_color**2
+
+    # --------------------------------------------------------
+    # Percorre a vizinhança espacial
+    # --------------------------------------------------------
+
+    for dy in range(-radius, radius + 1):
+
+        for dx in range(-radius, radius + 1):
+
+            # Distância espacial ao quadrado.
+            distance_squared = dx**2 + dy**2
+
+            # Peso espacial.
+            spatial_weight = np.exp(
+                -distance_squared / spatial_denominator
+            )
+
+            # Região deslocada.
+            neighbor = padded[
+                radius + dy:radius + dy + height,
+                radius + dx:radius + dx + width
+            ]
+
+            # Diferença de intensidade.
+            intensity_difference = center - neighbor
+
+            # Peso de intensidade.
+            range_weight = np.exp(
+                -(intensity_difference**2) / color_denominator
+            )
+
+            # Peso bilateral.
+            weight = spatial_weight * range_weight
+
+            # Acumulação ponderada.
+            weighted_sum += neighbor * weight
+            weight_sum += weight
+
+    # --------------------------------------------------------
+    # Normalização
+    # --------------------------------------------------------
+
+    result = weighted_sum / weight_sum
+
+    return result.astype(np.float32)
