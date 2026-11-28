@@ -281,3 +281,201 @@ def foreground_ratio(mask):
     mask = np.asarray(mask) > 0
 
     return np.mean(mask)
+
+
+# ============================================================
+#  ANÁLISE DESCRITIVA DA INCERTEZA DO MODELO (prob_map)
+# ============================================================
+
+def binary_prediction_entropy(prob_map) -> np.ndarray:
+    """
+    Calcula a entropia binária de Shannon pixel a pixel (em bits, base 2):
+        H(p) = -p * log2(p) - (1 - p) * log2(1 - p)
+
+    Retorna array float64 no intervalo [0.0, 1.0], onde:
+      - 0.0 indica certeza absoluta (p = 0 ou p = 1);
+      - 1.0 indica incerteza máxima (p = 0.5).
+    """
+    p = np.clip(np.asarray(prob_map, dtype=np.float64), 0.0, 1.0)
+    entropy = np.zeros_like(p, dtype=np.float64)
+    interior = (p > 0.0) & (p < 1.0)
+    pm = p[interior]
+    entropy[interior] = -(pm * np.log2(pm) + (1.0 - pm) * np.log2(1.0 - pm))
+    return entropy
+
+
+def _central_moments_1d(values: np.ndarray) -> tuple[int, float, float, float, float]:
+    """Calcula (n, mean, M2, M3, M4) em float64 para um vetor 1D."""
+    n = int(values.size)
+    if n == 0:
+        return 0, 0.0, 0.0, 0.0, 0.0
+    mean = float(np.mean(values))
+    diff = values - mean
+    diff2 = diff * diff
+    m2 = float(np.sum(diff2))
+    m3 = float(np.sum(diff2 * diff))
+    m4 = float(np.sum(diff2 * diff2))
+    return n, mean, m2, m3, m4
+
+
+def descriptive_prob_stats(prob_map, gt_mask=None) -> dict:
+    """
+    Calcula métricas descritivas sobre o mapa contínuo de probabilidades `prob_map`:
+      - Média (`prob_mean`) e desvio padrão (`prob_std`)
+      - Assimetria (`prob_skewness`, momento central de 3ª ordem normalizado)
+      - Curtose em excesso (`prob_excess_kurtosis`, Fisher: normal = 0)
+      - Entropia binária média global (`pred_entropy_mean`) e por classe real
+        (`pred_entropy_road_mean`, `pred_entropy_bg_mean`) quando `gt_mask` é fornecida.
+    """
+    p = np.clip(np.asarray(prob_map, dtype=np.float64), 0.0, 1.0).ravel()
+    n, mean, m2, m3, m4 = _central_moments_1d(p)
+
+    var = (m2 / n) if n > 0 else 0.0
+    std = float(np.sqrt(var))
+    if var > 0.0:
+        skewness = float((m3 / n) / (var ** 1.5))
+        excess_kurtosis = float((m4 / n) / (var * var) - 3.0)
+    else:
+        skewness = 0.0
+        excess_kurtosis = 0.0
+
+    entropy = binary_prediction_entropy(p)
+    ent_mean = float(np.mean(entropy)) if n > 0 else 0.0
+
+    ent_road = None
+    ent_bg = None
+    if gt_mask is not None:
+        gt_flat = (np.asarray(gt_mask) > 0).ravel()
+        if gt_flat.shape != p.shape:
+            raise ValueError("prob_map e gt_mask devem possuir o mesmo número de pixels.")
+        if np.any(gt_flat):
+            ent_road = float(np.mean(entropy[gt_flat]))
+        if np.any(~gt_flat):
+            ent_bg = float(np.mean(entropy[~gt_flat]))
+
+    return {
+        "prob_mean": float(mean),
+        "prob_std": std,
+        "prob_skewness": skewness,
+        "prob_excess_kurtosis": excess_kurtosis,
+        "pred_entropy_mean": ent_mean,
+        "pred_entropy_road_mean": ent_road,
+        "pred_entropy_bg_mean": ent_bg,
+    }
+
+
+class ProbMomentsAccumulator:
+    """
+    Acumulador incremental exato (algoritmo de Pébay) para combinar momentos
+    centrais (média, variância, assimetria, curtose) e entropia média de
+    `prob_map` ao longo de todas as imagens de uma partição sem armazenar
+    todos os pixels em memória.
+    """
+
+    def __init__(self):
+        self.n: int = 0
+        self.mean: float = 0.0
+        self.m2: float = 0.0
+        self.m3: float = 0.0
+        self.m4: float = 0.0
+        self.entropy_sum: float = 0.0
+        self.entropy_road_sum: float = 0.0
+        self.road_count: int = 0
+        self.entropy_bg_sum: float = 0.0
+        self.bg_count: int = 0
+
+    def update(self, prob_map, gt_mask=None) -> dict:
+        """Atualiza o acumulador com uma imagem e retorna as métricas dessa imagem."""
+        p = np.clip(np.asarray(prob_map, dtype=np.float64), 0.0, 1.0).ravel()
+        n_b, mean_b, m2_b, m3_b, m4_b = _central_moments_1d(p)
+
+        if n_b > 0:
+            if self.n == 0:
+                self.n = n_b
+                self.mean = mean_b
+                self.m2 = m2_b
+                self.m3 = m3_b
+                self.m4 = m4_b
+            else:
+                n_a = self.n
+                n = n_a + n_b
+                delta = mean_b - self.mean
+                delta2 = delta * delta
+                delta3 = delta2 * delta
+                delta4 = delta2 * delta2
+
+                self.m4 = (
+                    self.m4
+                    + m4_b
+                    + delta4 * (n_a * n_b * (n_a * n_a - n_a * n_b + n_b * n_b) / (n * n * n))
+                    + 6.0 * delta2 * ((n_a * n_a * m2_b + n_b * n_b * self.m2) / (n * n))
+                    + 4.0 * delta * ((n_a * m3_b - n_b * self.m3) / n)
+                )
+                self.m3 = (
+                    self.m3
+                    + m3_b
+                    + delta3 * (n_a * n_b * (n_a - n_b) / (n * n))
+                    + 3.0 * delta * ((n_a * m2_b - n_b * self.m2) / n)
+                )
+                self.m2 = self.m2 + m2_b + delta2 * (n_a * n_b / n)
+                self.mean = self.mean + delta * (n_b / n)
+                self.n = n
+
+        entropy = binary_prediction_entropy(p)
+        ent_sum = float(np.sum(entropy))
+        self.entropy_sum += ent_sum
+
+        var_b = (m2_b / n_b) if n_b > 0 else 0.0
+        img_stats = {
+            "prob_mean": float(mean_b),
+            "prob_std": float(np.sqrt(var_b)),
+            "prob_skewness": float((m3_b / n_b) / (var_b ** 1.5)) if var_b > 0 else 0.0,
+            "prob_excess_kurtosis": float((m4_b / n_b) / (var_b * var_b) - 3.0) if var_b > 0 else 0.0,
+            "pred_entropy_mean": float(ent_sum / n_b) if n_b > 0 else 0.0,
+            "pred_entropy_road_mean": None,
+            "pred_entropy_bg_mean": None,
+        }
+
+        if gt_mask is not None:
+            gt_flat = (np.asarray(gt_mask) > 0).ravel()
+            if gt_flat.shape != p.shape:
+                raise ValueError("prob_map e gt_mask devem possuir o mesmo número de pixels.")
+            r_cnt = int(np.sum(gt_flat))
+            b_cnt = int(gt_flat.size - r_cnt)
+            if r_cnt > 0:
+                r_sum = float(np.sum(entropy[gt_flat]))
+                self.entropy_road_sum += r_sum
+                self.road_count += r_cnt
+                img_stats["pred_entropy_road_mean"] = r_sum / r_cnt
+            if b_cnt > 0:
+                b_sum = float(np.sum(entropy[~gt_flat]))
+                self.entropy_bg_sum += b_sum
+                self.bg_count += b_cnt
+                img_stats["pred_entropy_bg_mean"] = b_sum / b_cnt
+
+        return img_stats
+
+    def finalize(self) -> dict:
+        """Retorna as métricas globais consolidadas de toda a partição."""
+        var = (self.m2 / self.n) if self.n > 0 else 0.0
+        std = float(np.sqrt(var))
+        if var > 0.0:
+            skewness = float((self.m3 / self.n) / (var ** 1.5))
+            excess_kurtosis = float((self.m4 / self.n) / (var * var) - 3.0)
+        else:
+            skewness = 0.0
+            excess_kurtosis = 0.0
+
+        return {
+            "prob_mean": float(self.mean),
+            "prob_std": std,
+            "prob_skewness": skewness,
+            "prob_excess_kurtosis": excess_kurtosis,
+            "pred_entropy_mean": float(self.entropy_sum / self.n) if self.n > 0 else 0.0,
+            "pred_entropy_road_mean": (
+                float(self.entropy_road_sum / self.road_count) if self.road_count > 0 else None
+            ),
+            "pred_entropy_bg_mean": (
+                float(self.entropy_bg_sum / self.bg_count) if self.bg_count > 0 else None
+            ),
+        }

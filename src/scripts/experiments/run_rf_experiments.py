@@ -41,6 +41,7 @@ from src.model.data_preparation import (
     OUTPUT_FOLDER,
     RF_EXPERIMENTS,
     build_or_load_cached_dataset,
+    build_or_load_sampling_manifest,
     resolve_preprocessed_paths,
 )
 from src.model.evaluation import (
@@ -53,6 +54,7 @@ from src.model.model import RFModelWrapper, create_rf_model, resolve_backend
 from src.model.reporting import (
     collect_run_metadata,
     generate_research_summary_markdown,
+    plot_descriptive_uncertainty,
     plot_experiment_comparison,
     plot_feature_importances,
     plot_threshold_curves,
@@ -116,6 +118,19 @@ def run_prepare_cache_stage(
     print("=" * 72)
     print("PREPARAÇÃO DE CACHE DOS CONJUNTOS AMOSTRADOS (train e val)")
     print("=" * 72)
+    manifests = {
+        split: build_or_load_sampling_manifest(
+            dataset_path,
+            split=split,
+            cache_dir=cache_dir,
+            n_road=n_road,
+            n_background=n_background,
+            random_state=seed,
+            force_rebuild=force_rebuild,
+            verbose=True,
+        )
+        for split in ("train", "val")
+    }
     for exp in experiments:
         for split in ("train", "val"):
             t0 = time.perf_counter()
@@ -128,6 +143,7 @@ def run_prepare_cache_stage(
                 n_background=n_background,
                 random_state=seed,
                 preprocessed_paths=preprocessed_paths,
+                sampling_manifest=manifests[split],
                 force_rebuild=force_rebuild,
                 verbose=False,
             )
@@ -176,6 +192,26 @@ def run_compare_val_stage(
     imp_dir = output_dir / "feature_importances"
     qual_dir = output_dir / "figures" / "qualitative_val"
 
+    # Manifesto único compartilhado por todos os experimentos E1–E10
+    train_manifest = build_or_load_sampling_manifest(
+        dataset_path,
+        split="train",
+        cache_dir=cache_dir,
+        n_road=n_road,
+        n_background=n_background,
+        random_state=seed,
+        verbose=True,
+    )
+    val_sampled_manifest = build_or_load_sampling_manifest(
+        dataset_path,
+        split="val",
+        cache_dir=cache_dir,
+        n_road=n_road,
+        n_background=n_background,
+        random_state=seed,
+        verbose=True,
+    )
+
     for exp in experiments:
         exp_json = val_dir / f"{exp}_summary.json"
         model_file = models_dir / f"{exp}_rf.joblib"
@@ -200,6 +236,7 @@ def run_compare_val_stage(
             n_background=n_background,
             random_state=seed,
             preprocessed_paths=preprocessed_paths,
+            sampling_manifest=train_manifest,
             verbose=False,
         )
         prep_time_s = time.perf_counter() - t_prep0
@@ -213,6 +250,7 @@ def run_compare_val_stage(
             n_background=n_background,
             random_state=seed,
             preprocessed_paths=preprocessed_paths,
+            sampling_manifest=val_sampled_manifest,
             verbose=False,
         )
 
@@ -287,6 +325,10 @@ def run_compare_val_stage(
             pd.DataFrame(full_val["per_image_by_threshold"][best_t]),
             per_img_dir / f"{exp}_val_best.csv",
         )
+        save_dataframe(
+            pd.DataFrame(full_val["per_image_descriptive"]),
+            per_img_dir / f"{exp}_val_descriptive.csv",
+        )
         if DEFAULT_THRESHOLD in full_val["per_image_by_threshold"]:
             save_dataframe(
                 pd.DataFrame(full_val["per_image_by_threshold"][DEFAULT_THRESHOLD]),
@@ -303,6 +345,13 @@ def run_compare_val_stage(
                 title=f"{exp} ({EXPERIMENT_DESCRIPTIONS[exp]}) — val/{sample['image_id']}",
                 output_path=qual_dir / f"{exp}_{sample['image_id']}.png",
             )
+
+        desc_val = full_val["prob_descriptive_summary"]
+        print(
+            f"  [VAL DESCRITIVO] H(p)={desc_val['pred_entropy_mean']:.4f} "
+            f"(road={desc_val['pred_entropy_road_mean']:.4f}, bg={desc_val['pred_entropy_bg_mean']:.4f}) | "
+            f"Skew={desc_val['prob_skewness']:.3f} | Kurt={desc_val['prob_excess_kurtosis']:.3f}"
+        )
 
         summary_row = {
             "experiment": exp,
@@ -323,6 +372,7 @@ def run_compare_val_stage(
             "iou_macro_std": best_m["iou_macro_std"],
             "precision_macro_mean": best_m["precision_macro_mean"],
             "recall_macro_mean": best_m["recall_macro_mean"],
+            **desc_val,
             "t050_f1": def_m["f1"],
             "t050_iou": def_m["iou"],
             "t050_precision": def_m["precision"],
@@ -411,6 +461,16 @@ def run_tune_val_stage(
         with open(tuned_best_file, "r", encoding="utf-8") as f:
             best_per_exp = json.load(f)
 
+    train_manifest = build_or_load_sampling_manifest(
+        dataset_path,
+        split="train",
+        cache_dir=cache_dir,
+        n_road=n_road,
+        n_background=n_background,
+        random_state=seed,
+        verbose=True,
+    )
+
     for exp in target_exps:
         X_train, y_train, _ = build_or_load_cached_dataset(
             dataset_path,
@@ -421,6 +481,7 @@ def run_tune_val_stage(
             n_background=n_background,
             random_state=seed,
             preprocessed_paths=preprocessed_paths,
+            sampling_manifest=train_manifest,
             verbose=False,
         )
         feature_names = EXPERIMENT_FEATURE_NAMES[exp]
@@ -602,6 +663,10 @@ def run_eval_test_stage(
             pd.DataFrame(full_test["per_image_by_threshold"][round(frozen_t, 4)]),
             per_img_dir / f"{exp}_test_frozen.csv",
         )
+        save_dataframe(
+            pd.DataFrame(full_test["per_image_descriptive"]),
+            per_img_dir / f"{exp}_test_descriptive.csv",
+        )
 
         for sample in full_test["qualitative_samples"]:
             save_qualitative_panel(
@@ -612,6 +677,13 @@ def run_eval_test_stage(
                 title=f"{exp} ({EXPERIMENT_DESCRIPTIONS[exp]}) — test/{sample['image_id']}",
                 output_path=qual_dir / f"{exp}_{sample['image_id']}.png",
             )
+
+        desc_test = full_test["prob_descriptive_summary"]
+        print(
+            f"  [TEST DESCRITIVO] H(p)={desc_test['pred_entropy_mean']:.4f} "
+            f"(road={desc_test['pred_entropy_road_mean']:.4f}, bg={desc_test['pred_entropy_bg_mean']:.4f}) | "
+            f"Skew={desc_test['prob_skewness']:.3f} | Kurt={desc_test['prob_excess_kurtosis']:.3f}"
+        )
 
         test_row = {
             "experiment": exp,
@@ -634,6 +706,7 @@ def run_eval_test_stage(
             "precision_macro_std": frozen_m["precision_macro_std"],
             "recall_macro_mean": frozen_m["recall_macro_mean"],
             "recall_macro_std": frozen_m["recall_macro_std"],
+            **desc_test,
             "t050_f1": def_m["f1"],
             "t050_iou": def_m["iou"],
             "t050_precision": def_m["precision"],
@@ -747,9 +820,11 @@ def run_report_stage(output_dir: Path) -> None:
 
     if val_df is not None and not val_df.empty:
         plot_experiment_comparison(val_df, split_label="val", output_dir=figures_dir)
+        plot_descriptive_uncertainty(val_df, split_label="val", output_dir=figures_dir)
 
     if test_df is not None and not test_df.empty:
         plot_experiment_comparison(test_df, split_label="test", output_dir=figures_dir)
+        plot_descriptive_uncertainty(test_df, split_label="test", output_dir=figures_dir)
 
     curves_dir = output_dir / "threshold_curves"
     if curves_dir.is_dir():
