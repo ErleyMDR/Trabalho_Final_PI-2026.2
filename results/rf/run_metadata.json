@@ -22,8 +22,8 @@
     "E10"
   ],
   "backend_requested": "auto",
-  "dataset_path": "/home/erley/Documentos/pessoal/processamento_imagens/trab_final/dataset/massachusetts-roads-dataset",
-  "output_folder": "/home/erley/Documentos/pessoal/processamento_imagens/trab_final/dataset/output",
+  "dataset_path": "/DIRETORIO_DO_REPO/dataset/massachusetts-roads-dataset",
+  "output_folder": "/DIRETORIO_DO_REPO/dataset/output",
   "bilateral_dirname": "Bilateral_d1_0_r20",
   "sampling": {
     "n_road": 200,
