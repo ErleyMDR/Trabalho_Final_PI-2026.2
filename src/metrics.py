@@ -144,6 +144,43 @@ def iou(tp, fp, fn):
 #  MÉTRICAS DE SEGMENTAÇÃO
 # ============================================================
 
+def metrics_from_confusion(tp: int, tn: int, fp: int, fn: int) -> dict:
+    """
+    Calcula as métricas de segmentação a partir das contagens
+    da matriz de confusão (TP, TN, FP, FN).
+
+    Inclui também a proporção prevista de estrada (pred_road_ratio),
+    a proporção real no ground truth (gt_road_ratio) e sua diferença.
+    """
+    tp = int(tp)
+    tn = int(tn)
+    fp = int(fp)
+    fn = int(fn)
+
+    precision_m = float(precision(tp, fp))
+    recall_m = float(recall(tp, fn))
+    f1_m = float(f1(precision_m, recall_m))
+    iou_m = float(iou(tp, fp, fn))
+
+    total = tp + tn + fp + fn
+    pred_road_ratio = float((tp + fp) / total) if total > 0 else 0.0
+    gt_road_ratio = float((tp + fn) / total) if total > 0 else 0.0
+
+    return {
+        "tp": tp,
+        "tn": tn,
+        "fp": fp,
+        "fn": fn,
+        "precision": precision_m,
+        "recall": recall_m,
+        "f1": f1_m,
+        "iou": iou_m,
+        "pred_road_ratio": pred_road_ratio,
+        "gt_road_ratio": gt_road_ratio,
+        "road_ratio_error": pred_road_ratio - gt_road_ratio,
+    }
+
+
 def calculate_metrics(pred, gt):
     """
     Calcula:
@@ -155,6 +192,7 @@ def calculate_metrics(pred, gt):
         - Recall
         - F1-score
         - IoU
+        - Proporção de pixels previstos e reais de estrada
     """
     pred = np.asarray(pred, dtype=bool)
     gt = np.asarray(gt, dtype=bool)
@@ -162,31 +200,12 @@ def calculate_metrics(pred, gt):
     if pred.shape != gt.shape:
         raise ValueError("Predição e ground truth devem ter o mesmo formato.")
 
-    tp = np.logical_and(pred, gt).sum()
-    tn = np.logical_and(~pred, ~gt).sum()
+    tp = int(np.logical_and(pred, gt).sum())
+    tn = int(np.logical_and(~pred, ~gt).sum())
+    fp = int(np.logical_and(pred, ~gt).sum())
+    fn = int(np.logical_and(~pred, gt).sum())
 
-    fp = np.logical_and(pred, ~gt).sum()
-    fn = np.logical_and(~pred, gt).sum()
-
-    precision_m = precision(tp, fp)
-
-    recall_m = recall(tp, fn)
-
-    f1_m = f1(precision_m, recall_m)
-
-    iou_m = iou(tp, fp, fn)
-
-    return {
-        "tp": int(tp),
-        "tn": int(tn),
-        "fp": int(fp),
-        "fn": int(fn),
-
-        "precision_m": precision_m,
-        "recall": recall_m,
-        "f1": f1_m,
-        "iou": iou_m
-    }
+    return metrics_from_confusion(tp, tn, fp, fn)
 
 
 # ============================================================
