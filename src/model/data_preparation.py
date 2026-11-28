@@ -33,6 +33,101 @@ PREPROCESSED_PATHS = {
     "bilateral": BILATERAL_PATH
 }
 
+
+def resolve_preprocessed_paths(
+        output_folder: str | Path | None = None,
+        *,
+        bilateral_dirname: str = "Bilateral_d1_0_r20"
+) -> dict[str, Path]:
+    """
+    Resolve os diretórios de pré-processamento a partir de uma pasta raiz `output/`.
+    Quando `output_folder` é None, utiliza o `OUTPUT_FOLDER` padrão do repositório.
+    """
+    root = Path(output_folder) if output_folder is not None else OUTPUT_FOLDER
+    return {
+        "sobel": root / "Sobel",
+        "log_0.8": root / "LoG0_8",
+        "log_1.0": root / "LoG1_0",
+        "bilateral": root / bilateral_dirname,
+    }
+
+
+def load_image_bgr(image_path: str | Path) -> np.ndarray:
+    """
+    Carrega uma imagem em formato BGR (H, W, 3) float32 preservando a convenção
+    do OpenCV utilizada em todo o projeto.
+    """
+    image_path = Path(image_path)
+    img_bgr = cv2.imread(str(image_path), cv2.IMREAD_UNCHANGED)
+
+    if img_bgr is None:
+        raise ValueError(f"Não foi possível carregar a imagem: {image_path}")
+
+    if img_bgr.ndim == 2:
+        img_bgr = np.repeat(img_bgr[..., np.newaxis], 3, axis=2)
+    elif img_bgr.ndim == 3:
+        if img_bgr.shape[2] == 4:
+            img_bgr = img_bgr[:, :, :3]
+        elif img_bgr.shape[2] != 3:
+            raise ValueError(f"Número de canais não suportado: {img_bgr.shape}")
+    else:
+        raise ValueError(f"Formato de imagem não suportado: {img_bgr.shape}")
+
+    return img_bgr.astype(np.float32)
+
+
+def load_binary_mask(label_path: str | Path) -> np.ndarray:
+    """
+    Carrega uma máscara de segmentação e retorna matriz binária (H, W) uint8
+    com 1 para estrada e 0 para fundo.
+    """
+    label_path = Path(label_path)
+    mask_raw = cv2.imread(str(label_path), cv2.IMREAD_UNCHANGED)
+
+    if mask_raw is None:
+        raise ValueError(f"Não foi possível carregar a máscara: {label_path}")
+
+    if mask_raw.ndim == 3:
+        if mask_raw.shape[2] == 4:
+            mask_bgr = mask_raw[:, :, :3]
+        elif mask_raw.shape[2] == 3:
+            mask_bgr = mask_raw
+        else:
+            raise ValueError(
+                f"Número de canais inválido na máscara: {mask_raw.shape}"
+            )
+
+        mask_bgr = mask_bgr.astype(np.float32)
+        mask_raw = (
+            0.114 * mask_bgr[:, :, 0]
+            + 0.587 * mask_bgr[:, :, 1]
+            + 0.299 * mask_bgr[:, :, 2]
+        )
+    elif mask_raw.ndim != 2:
+        raise ValueError(f"Formato inválido da máscara: {mask_raw.shape}")
+
+    return (mask_raw > 0).astype(np.uint8)
+
+
+def load_image_preprocessed_dict(
+        preprocessed_index_map: dict[str, dict[str, Path]],
+        image_path: str | Path
+) -> dict[str, dict[str, object]]:
+    """
+    Carrega sob demanda os arquivos pré-processados necessários para uma única
+    imagem no formato esperado por `build_pixel_features()`.
+    """
+    image_path = Path(image_path)
+    image_preprocessed = {}
+
+    for name, preprocessed_index in preprocessed_index_map.items():
+        file_path = get_preprocessed_file(preprocessed_index, image_path)
+        image_preprocessed[name] = {
+            image_path.stem: load_preprocessed_file(file_path)
+        }
+
+    return image_preprocessed
+
 # ============================================================
 # CONFIGURAÇÃO DOS EXPERIMENTOS
 # ============================================================
@@ -885,7 +980,8 @@ def build_pixel_features(
 def load_experiment_preprocessed(
         experiment,
         *,
-        split
+        split,
+        preprocessed_paths: dict[str, Path | str] | None = None
 ):
     """
     Indexa somente os pré-processamentos necessários
@@ -900,6 +996,7 @@ def load_experiment_preprocessed(
             f"Experimento desconhecido: {experiment}"
         )
 
+    paths_map = PREPROCESSED_PATHS if preprocessed_paths is None else preprocessed_paths
     config = RF_EXPERIMENTS[experiment]
 
     required = set(config["features"])
@@ -912,14 +1009,14 @@ def load_experiment_preprocessed(
 
     for name in required:
 
-        if name not in PREPROCESSED_PATHS:
+        if name not in paths_map:
 
             raise KeyError(
                 f"Caminho não configurado para: {name}"
             )
 
         preprocessed_data[name] = index_preprocessed_dataset(
-            PREPROCESSED_PATHS[name],
+            paths_map[name],
             split=split
         )
 
@@ -933,7 +1030,9 @@ def build_rf_dataset(
         split: Literal["train", "test", "val"],
         n_road=200,
         n_background=600,
-        random_state=42
+        random_state=42,
+        preprocessed_paths: dict[str, Path | str] | None = None,
+        verbose: bool = True
 ):
     """
     Constrói o dataset de características amostradas para treinamento
@@ -970,6 +1069,12 @@ def build_rf_dataset(
     random_state : int
         Semente para reprodução da amostragem.
 
+    preprocessed_paths : dict | None
+        Mapa opcional substituindo `PREPROCESSED_PATHS`.
+
+    verbose : bool
+        Se True, imprime progresso por imagem e resumo final.
+
     Returns
     -------
     X : np.ndarray
@@ -1004,7 +1109,8 @@ def build_rf_dataset(
 
     preprocessed_data = load_experiment_preprocessed(
         experiment,
-        split=split
+        split=split,
+        preprocessed_paths=preprocessed_paths
     )
 
     X_list = []
@@ -1024,97 +1130,11 @@ def build_rf_dataset(
         label_path = Path(label_path)
 
         # ----------------------------------------------------
-        # Imagem original
+        # Imagem original e máscara
         # ----------------------------------------------------
 
-        img_bgr = cv2.imread(
-            str(image_path),
-            cv2.IMREAD_UNCHANGED
-        )
-
-        if img_bgr is None:
-            raise ValueError(
-                f"Não foi possível carregar a imagem: {image_path}"
-            )
-
-        if img_bgr.ndim == 2:
-            # Grayscale: replica o canal para obter três características.
-            img_bgr = np.repeat(
-                img_bgr[..., np.newaxis],
-                3,
-                axis=2
-            )
-
-        elif img_bgr.ndim == 3:
-
-            if img_bgr.shape[2] == 4:
-                # Descarta o canal alfa.
-                img_bgr = img_bgr[:, :, :3]
-
-            elif img_bgr.shape[2] != 3:
-                raise ValueError(
-                    f"Número de canais não suportado: {img_bgr.shape}"
-                )
-
-        else:
-            raise ValueError(
-                f"Formato de imagem não suportado: {img_bgr.shape}"
-            )
-
-        img_bgr = img_bgr.astype(np.float32)
-
-        # ----------------------------------------------------
-        # Máscara
-        # ----------------------------------------------------
-
-        mask_raw = cv2.imread(
-            str(label_path),
-            cv2.IMREAD_UNCHANGED
-        )
-
-        if mask_raw is None:
-
-            raise ValueError(
-                f"Não foi possível carregar a máscara: {label_path}"
-            )
-
-        # Conversão manual para escala de cinza
-        if mask_raw.ndim == 3:
-
-            if mask_raw.shape[2] == 4:
-
-                # BGRA -> utiliza os canais B, G e R
-                mask_bgr = mask_raw[:, :, :3]
-
-            elif mask_raw.shape[2] == 3:
-
-                # BGR
-                mask_bgr = mask_raw
-
-            else:
-
-                raise ValueError(
-                    f"Número de canais inválido na máscara: "
-                    f"{mask_raw.shape}"
-                )
-
-            mask_bgr = mask_bgr.astype(np.float32)
-
-            # Conversão BGR -> escala de cinza
-            mask_raw = (
-                    0.114 * mask_bgr[:, :, 0] +
-                    0.587 * mask_bgr[:, :, 1] +
-                    0.299 * mask_bgr[:, :, 2]
-            )
-
-        elif mask_raw.ndim != 2:
-
-            raise ValueError(
-                f"Formato inválido da máscara: {mask_raw.shape}"
-            )
-
-        # Binarização da máscara
-        mask = (mask_raw > 0).astype(np.uint8)
+        img_bgr = load_image_bgr(image_path)
+        mask = load_binary_mask(label_path)
 
         # ----------------------------------------------------
         # Verificação das dimensões
@@ -1143,18 +1163,10 @@ def build_rf_dataset(
         # Carregamento dos pré-processamentos da imagem atual
         # --------------------------------------------------------
 
-        image_preprocessed = {}
-
-        for name, preprocessed_index in preprocessed_data.items():
-
-            file_path = get_preprocessed_file(
-                preprocessed_index,
-                image_path
-            )
-
-            image_preprocessed[name] = {
-                image_path.stem: load_preprocessed_file(file_path)
-            }
+        image_preprocessed = load_image_preprocessed_dict(
+            preprocessed_data,
+            image_path
+        )
 
         # --------------------------------------------------------
         # Construção das características dos pixels selecionados
@@ -1179,12 +1191,13 @@ def build_rf_dataset(
             [image_path.stem] * len(y_img)
         )
 
-        print(
-            f"[{idx}/{len(image_paths)}] "
-            f"{image_path.stem} | "
-            f"Amostras: {len(y_img)} | "
-            f"Características: {X_img.shape[-1]}"
-        )
+        if verbose:
+            print(
+                f"[{idx}/{len(image_paths)}] "
+                f"{image_path.stem} | "
+                f"Amostras: {len(y_img)} | "
+                f"Características: {X_img.shape[-1]}"
+            )
 
         # --------------------------------------------------------
         # Liberação de memória
@@ -1196,7 +1209,6 @@ def build_rf_dataset(
         del y_img
         del img_bgr
         del mask
-        del mask_raw
 
     # --------------------------------------------------------
     # Concatenação das imagens
@@ -1226,15 +1238,79 @@ def build_rf_dataset(
     # Resumo
     # --------------------------------------------------------
 
-    print("\n" + "=" * 60)
-    print(f"EXPERIMENTO: {experiment}")
-    print(f"PARTIÇÃO: {split}")
-    print(f"Imagens processadas: {len(image_paths)}")
-    print(f"Formato de X: {X.shape}")
-    print(f"Formato de y: {y.shape}")
-    print(f"Pixels de estrada: {np.sum(y == 1)}")
-    print(f"Pixels de fundo: {np.sum(y == 0)}")
-    print(f"Total de amostras: {len(y)}")
-    print("=" * 60)
+    if verbose:
+        print("\n" + "=" * 60)
+        print(f"EXPERIMENTO: {experiment}")
+        print(f"PARTIÇÃO: {split}")
+        print(f"Imagens processadas: {len(image_paths)}")
+        print(f"Formato de X: {X.shape}")
+        print(f"Formato de y: {y.shape}")
+        print(f"Pixels de estrada: {np.sum(y == 1)}")
+        print(f"Pixels de fundo: {np.sum(y == 0)}")
+        print(f"Total de amostras: {len(y)}")
+        print("=" * 60)
+
+    return X, y, image_ids
+
+
+def build_or_load_cached_dataset(
+        dataset_path,
+        *,
+        experiment: str,
+        split: Literal["train", "test", "val"],
+        cache_dir: str | Path | None = None,
+        n_road: int = 200,
+        n_background: int = 600,
+        random_state: int = 42,
+        preprocessed_paths: dict[str, Path | str] | None = None,
+        force_rebuild: bool = False,
+        verbose: bool = True
+):
+    """
+    Constrói o conjunto amostrado via `build_rf_dataset()` ou recarrega de cache
+    `.npz` em `cache_dir` quando disponível, preservando exatamente a mesma
+    configuração de amostragem (`n_road`, `n_background`, `random_state`).
+    """
+    cache_file = None
+    if cache_dir is not None:
+        cache_path = Path(cache_dir)
+        cache_path.mkdir(parents=True, exist_ok=True)
+        cache_file = (
+            cache_path
+            / f"{experiment}_{split}_r{n_road}_b{n_background}_s{random_state}.npz"
+        )
+
+        if cache_file.exists() and not force_rebuild:
+            with np.load(cache_file, allow_pickle=False) as archive:
+                X = archive["X"].astype(np.float32, copy=False)
+                y = archive["y"].astype(np.uint8, copy=False)
+                image_ids = archive["image_ids"]
+            if verbose:
+                print(
+                    f"[CACHE] {experiment}/{split} carregado de {cache_file} "
+                    f"| X={X.shape}, road={int(np.sum(y == 1))}, bg={int(np.sum(y == 0))}"
+                )
+            return X, y, image_ids
+
+    X, y, image_ids = build_rf_dataset(
+        dataset_path,
+        experiment=experiment,
+        split=split,
+        n_road=n_road,
+        n_background=n_background,
+        random_state=random_state,
+        preprocessed_paths=preprocessed_paths,
+        verbose=verbose,
+    )
+
+    if cache_file is not None:
+        np.savez_compressed(
+            cache_file,
+            X=X.astype(np.float32, copy=False),
+            y=y.astype(np.uint8, copy=False),
+            image_ids=np.asarray(image_ids, dtype=str),
+        )
+        if verbose:
+            print(f"[CACHE] Salvo em {cache_file}")
 
     return X, y, image_ids
