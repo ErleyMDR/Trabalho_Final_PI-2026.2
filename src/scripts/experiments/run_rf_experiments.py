@@ -54,6 +54,8 @@ from src.model.model import RFModelWrapper, create_rf_model, resolve_backend
 from src.model.reporting import (
     collect_run_metadata,
     generate_research_summary_markdown,
+    merge_and_save_dataframe,
+    merge_and_save_json_dict,
     plot_descriptive_uncertainty,
     plot_experiment_comparison,
     plot_feature_importances,
@@ -391,12 +393,20 @@ def run_compare_val_stage(
         }
         save_json(summary_row, exp_json)
         summary_rows.append(summary_row)
+        merge_and_save_dataframe(
+            pd.DataFrame([summary_row]),
+            output_dir / "summary_val.csv",
+            key_columns="experiment",
+        )
 
         del X_train, y_train, X_val_sampled, y_val_sampled, model, full_val
         gc.collect()
 
-    summary_df = pd.DataFrame(summary_rows)
-    save_dataframe(summary_df, output_dir / "summary_val.csv")
+    summary_df = merge_and_save_dataframe(
+        pd.DataFrame(summary_rows),
+        output_dir / "summary_val.csv",
+        key_columns="experiment",
+    )
     print(f"\nResumo de validação salvo em {output_dir / 'summary_val.csv'}")
     return summary_df
 
@@ -543,7 +553,11 @@ def run_tune_val_stage(
             }
             existing_rows.append(row)
             done_keys.add((exp, cfg_name))
-            save_dataframe(pd.DataFrame(existing_rows), tuning_csv)
+            merge_and_save_dataframe(
+                pd.DataFrame([row]),
+                tuning_csv,
+                key_columns=("experiment", "config_name"),
+            )
 
             print(
                 f"    -> t={best_t:.2f} | F1={best_m['f1']:.4f} | IoU={best_m['iou']:.4f} | "
@@ -569,7 +583,9 @@ def run_tune_val_stage(
                     "model_path": str(tuned_model_path),
                     "model_size_mb": float(model_size_mb),
                 }
-                save_json(best_per_exp, tuned_best_file)
+                best_per_exp = merge_and_save_json_dict(
+                    {exp: best_per_exp[exp]}, tuned_best_file
+                )
 
             del model, full_val
             gc.collect()
@@ -577,8 +593,11 @@ def run_tune_val_stage(
         del X_train, y_train
         gc.collect()
 
-    tuning_df = pd.DataFrame(existing_rows)
-    save_dataframe(tuning_df, tuning_csv)
+    tuning_df = merge_and_save_dataframe(
+        pd.DataFrame(existing_rows),
+        tuning_csv,
+        key_columns=("experiment", "config_name"),
+    )
     print(f"\nTuning salvo em {tuning_csv} e melhores configs em {tuned_best_file}")
     return tuning_df
 
@@ -633,6 +652,19 @@ def run_eval_test_stage(
         print(f"AVALIAÇÃO EM TESTE — {exp} ({EXPERIMENT_DESCRIPTIONS[exp]}) | limiar fixo={frozen_t:.2f}")
         print("-" * 72)
 
+        exp_qual_dir = qual_dir / exp
+        exp_qual_dir.mkdir(parents=True, exist_ok=True)
+
+        def _save_test_panel(*, idx: int, image_id: str, img_bgr, gt_mask, prob_map):
+            save_qualitative_panel(
+                img_bgr,
+                gt_mask,
+                prob_map,
+                threshold=frozen_t,
+                title=f"{exp} ({EXPERIMENT_DESCRIPTIONS[exp]}) — test/{image_id}",
+                output_path=exp_qual_dir / f"{exp}_{image_id}.png",
+            )
+
         model = RFModelWrapper.load(model_file)
         full_test = evaluate_full_split(
             model,
@@ -643,7 +675,8 @@ def run_eval_test_stage(
             batch_size=batch_size,
             preprocessed_paths=preprocessed_paths,
             max_images=max_test_images,
-            qualitative_indices=tuple(range(n_qualitative)),
+            qualitative_indices=(),
+            on_image_evaluated=_save_test_panel,
             verbose=True,
         )
 
@@ -667,16 +700,6 @@ def run_eval_test_stage(
             pd.DataFrame(full_test["per_image_descriptive"]),
             per_img_dir / f"{exp}_test_descriptive.csv",
         )
-
-        for sample in full_test["qualitative_samples"]:
-            save_qualitative_panel(
-                sample["img_bgr"],
-                sample["gt_mask"],
-                sample["prob_map"],
-                threshold=frozen_t,
-                title=f"{exp} ({EXPERIMENT_DESCRIPTIONS[exp]}) — test/{sample['image_id']}",
-                output_path=qual_dir / f"{exp}_{sample['image_id']}.png",
-            )
 
         desc_test = full_test["prob_descriptive_summary"]
         print(
@@ -720,12 +743,20 @@ def run_eval_test_stage(
         }
         save_json(test_row, test_json)
         test_rows.append(test_row)
+        merge_and_save_dataframe(
+            pd.DataFrame([test_row]),
+            output_dir / "summary_test.csv",
+            key_columns="experiment",
+        )
 
         del model, full_test
         gc.collect()
 
-    test_df = pd.DataFrame(test_rows)
-    save_dataframe(test_df, output_dir / "summary_test.csv")
+    test_df = merge_and_save_dataframe(
+        pd.DataFrame(test_rows),
+        output_dir / "summary_test.csv",
+        key_columns="experiment",
+    )
 
     # Avaliar também modelos otimizados (se existirem)
     tuned_best_file = output_dir / "tuned_best_configs.json"
@@ -742,6 +773,19 @@ def run_eval_test_stage(
             print(
                 f"\n  [TESTE MODELO OTIMIZADO] {exp} ({cfg['config_name']}) | t={frozen_t:.2f}"
             )
+            exp_tuned_qual_dir = qual_dir / f"{exp}_tuned"
+            exp_tuned_qual_dir.mkdir(parents=True, exist_ok=True)
+
+            def _save_tuned_panel(*, idx: int, image_id: str, img_bgr, gt_mask, prob_map, _exp=exp, _cfg=cfg, _t=frozen_t, _dir=exp_tuned_qual_dir):
+                save_qualitative_panel(
+                    img_bgr,
+                    gt_mask,
+                    prob_map,
+                    threshold=_t,
+                    title=f"{_exp} TUNED ({_cfg['config_name']}) — test/{image_id}",
+                    output_path=_dir / f"{_exp}_tuned_{image_id}.png",
+                )
+
             model = RFModelWrapper.load(model_path)
             full_test = evaluate_full_split(
                 model,
@@ -752,7 +796,8 @@ def run_eval_test_stage(
                 batch_size=batch_size,
                 preprocessed_paths=preprocessed_paths,
                 max_images=max_test_images,
-                qualitative_indices=tuple(range(n_qualitative)),
+                qualitative_indices=(),
+                on_image_evaluated=_save_tuned_panel,
                 verbose=False,
             )
             by_t = {round(row["threshold"], 4): row for row in full_test["threshold_summary"]}
@@ -775,21 +820,14 @@ def run_eval_test_stage(
                     "mean_inference_per_image_s": full_test["timing"]["mean_inference_per_image_s"],
                 }
             )
-            for sample in full_test["qualitative_samples"]:
-                save_qualitative_panel(
-                    sample["img_bgr"],
-                    sample["gt_mask"],
-                    sample["prob_map"],
-                    threshold=frozen_t,
-                    title=f"{exp} TUNED ({cfg['config_name']}) — test/{sample['image_id']}",
-                    output_path=qual_dir / f"{exp}_tuned_{sample['image_id']}.png",
-                )
             del model, full_test
             gc.collect()
 
         if tuned_test_rows:
-            save_dataframe(
-                pd.DataFrame(tuned_test_rows), output_dir / "summary_test_tuned.csv"
+            merge_and_save_dataframe(
+                pd.DataFrame(tuned_test_rows),
+                output_dir / "summary_test_tuned.csv",
+                key_columns="experiment",
             )
 
     print(f"\nResumo de teste salvo em {output_dir / 'summary_test.csv'}")

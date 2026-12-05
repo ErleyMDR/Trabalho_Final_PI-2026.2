@@ -37,6 +37,87 @@ def save_dataframe(df: pd.DataFrame, filepath: str | Path) -> Path:
     return filepath
 
 
+def merge_and_save_dataframe(
+    new_df: pd.DataFrame,
+    filepath: str | Path,
+    *,
+    key_columns: str | list[str] | tuple[str, ...] = "experiment",
+    experiment_order: tuple[str, ...] = EXPERIMENT_ORDER,
+) -> pd.DataFrame:
+    """
+    Mescla `new_df` com o CSV já existente em `filepath` (se houver), preservando
+    linhas de outros experimentos/chaves, atualizando chaves reexecutadas
+    (`keep="last"`) e ordenando pela ordem canônica `experiment_order` (E1..E10).
+    """
+    filepath = Path(filepath)
+    keys = [key_columns] if isinstance(key_columns, str) else list(key_columns)
+
+    frames: list[pd.DataFrame] = []
+    if filepath.exists() and filepath.stat().st_size > 0:
+        try:
+            existing_df = pd.read_csv(filepath)
+            if not existing_df.empty:
+                frames.append(existing_df)
+        except pd.errors.EmptyDataError:
+            pass
+
+    if new_df is not None and not new_df.empty:
+        frames.append(new_df)
+
+    if not frames:
+        merged_df = new_df.copy() if new_df is not None else pd.DataFrame()
+    else:
+        merged_df = pd.concat(frames, ignore_index=True)
+        valid_keys = [k for k in keys if k in merged_df.columns]
+        if valid_keys:
+            merged_df = merged_df.drop_duplicates(subset=valid_keys, keep="last")
+        if "experiment" in merged_df.columns:
+            order_map = {exp: idx for idx, exp in enumerate(experiment_order)}
+            sort_cols = ["_exp_rank"] + [k for k in valid_keys if k != "experiment"]
+            merged_df = (
+                merged_df.assign(
+                    _exp_rank=merged_df["experiment"].map(
+                        lambda e: order_map.get(str(e), len(order_map))
+                    )
+                )
+                .sort_values(sort_cols, kind="mergesort")
+                .drop(columns=["_exp_rank"])
+                .reset_index(drop=True)
+            )
+
+    save_dataframe(merged_df, filepath)
+    return merged_df
+
+
+def merge_and_save_json_dict(
+    new_data: dict,
+    filepath: str | Path,
+    *,
+    experiment_order: tuple[str, ...] = EXPERIMENT_ORDER,
+) -> dict:
+    """
+    Mescla `new_data` com o dicionário JSON existente em `filepath`,
+    preservando chaves de outros experimentos e ordenando por `experiment_order`.
+    """
+    filepath = Path(filepath)
+    merged: dict = {}
+    if filepath.exists() and filepath.stat().st_size > 0:
+        with open(filepath, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+            if isinstance(loaded, dict):
+                merged.update(loaded)
+    merged.update(new_data)
+    order_map = {exp: idx for idx, exp in enumerate(experiment_order)}
+    ordered = dict(
+        sorted(
+            merged.items(),
+            key=lambda kv: (order_map.get(str(kv[0]), len(order_map)), str(kv[0])),
+        )
+    )
+    save_json(ordered, filepath)
+    return ordered
+
+
 def collect_run_metadata(extra: dict | None = None) -> dict:
     """Coleta metadados de ambiente e execução para reprodutibilidade."""
     meta = {

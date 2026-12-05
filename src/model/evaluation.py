@@ -1,7 +1,7 @@
 import gc
 import time
 from pathlib import Path
-from typing import Literal, Sequence
+from typing import Callable, Literal, Sequence
 
 import numpy as np
 
@@ -197,6 +197,7 @@ def evaluate_full_split(
     preprocessed_paths: dict[str, Path | str] | None = None,
     max_images: int | None = None,
     qualitative_indices: Sequence[int] = (),
+    on_image_evaluated: Callable[..., None] | None = None,
     verbose: bool = True,
 ) -> dict:
     """
@@ -299,6 +300,15 @@ def evaluate_full_split(
                     "gt_mask": gt_mask.copy(),
                     "prob_map": prob_map.copy(),
                 }
+            )
+
+        if on_image_evaluated is not None:
+            on_image_evaluated(
+                idx=idx,
+                image_id=img_id,
+                img_bgr=img_bgr,
+                gt_mask=gt_mask,
+                prob_map=prob_map,
             )
 
         current_ram = get_process_ram_mb()
