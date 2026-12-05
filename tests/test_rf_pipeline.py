@@ -14,7 +14,13 @@ import cv2
 import numpy as np
 import pandas as pd
 
-from src.metrics import calculate_metrics, metrics_from_confusion
+from src.metrics import (
+    ProbMomentsAccumulator,
+    binary_prediction_entropy,
+    calculate_metrics,
+    descriptive_prob_stats,
+    metrics_from_confusion,
+)
 from src.model.config import EXPERIMENT_FEATURE_NAMES, EXPERIMENT_ORDER
 from src.model.data_preparation import (
     build_or_load_cached_dataset,
@@ -290,8 +296,15 @@ class TestRFPipeline(unittest.TestCase):
         self.assertTrue((res_dir / "summary_test.csv").is_file())
         self.assertTrue((res_dir / "REPORT.md").is_file())
         self.assertTrue((res_dir / "figures" / "comparison_f1_iou_test.png").is_file())
+        self.assertTrue((res_dir / "figures" / "descriptive_uncertainty_test.png").is_file())
+        self.assertTrue((res_dir / "figures" / "descriptive_uncertainty_val.png").is_file())
         self.assertTrue((res_dir / "figures" / "threshold_curves_val.png").is_file())
         self.assertTrue((res_dir / "figures" / "feature_importances.png").is_file())
+        for exp_dir_name in ("E1", "E2", "E6"):
+            exp_qual = res_dir / "figures" / "qualitative_test" / exp_dir_name
+            self.assertTrue(exp_qual.is_dir())
+            self.assertEqual(len(list(exp_qual.glob("*.png"))), 3)
+        self.assertTrue((res_dir / "per_image" / "E1_test_descriptive.csv").is_file())
         self.assertTrue((self.tmp / "colab_bundle" / "sampled_cache").is_dir())
         self.assertTrue((self.tmp / "colab_bundle" / "output" / "Sobel" / "val").is_dir())
 
@@ -299,32 +312,126 @@ class TestRFPipeline(unittest.TestCase):
         test_df = pd.read_csv(res_dir / "summary_test.csv")
         self.assertEqual(set(val_df["experiment"]), {"E1", "E2", "E6"})
         self.assertEqual(set(test_df["experiment"]), {"E1", "E2", "E6"})
+        for col in ("pred_entropy_mean", "pred_entropy_road_mean", "pred_entropy_bg_mean", "prob_skewness", "prob_excess_kurtosis"):
+            self.assertIn(col, val_df.columns)
+            self.assertIn(col, test_df.columns)
+
+    def test_descriptive_prob_stats_and_moments_accumulator(self):
+        # Entropia binária: H(0)=0, H(1)=0, H(0.5)=1
+        ent = binary_prediction_entropy(np.array([0.0, 0.5, 1.0]))
+        np.testing.assert_allclose(ent, [0.0, 1.0, 0.0], atol=1e-12)
+
+        rng = np.random.default_rng(7)
+        p1 = rng.beta(0.5, 4.0, size=(20, 20)).astype(np.float32)
+        p2 = rng.beta(0.8, 3.0, size=(30, 25)).astype(np.float32)
+        g1 = (rng.random((20, 20)) < 0.1).astype(np.uint8)
+        g2 = (rng.random((30, 25)) < 0.15).astype(np.uint8)
+
+        acc = ProbMomentsAccumulator()
+        acc.update(p1, g1)
+        acc.update(p2, g2)
+        got = acc.finalize()
+
+        p_all = np.concatenate([p1.ravel(), p2.ravel()])
+        g_all = np.concatenate([g1.ravel(), g2.ravel()])
+        expected = descriptive_prob_stats(p_all, g_all)
+
+        for k in (
+            "prob_mean",
+            "prob_std",
+            "prob_skewness",
+            "prob_excess_kurtosis",
+            "pred_entropy_mean",
+            "pred_entropy_road_mean",
+            "pred_entropy_bg_mean",
+        ):
+            self.assertAlmostEqual(got[k], expected[k], places=9, msg=f"Divergência em {k}")
+
+        # Distribuição assimétrica positiva (estrada minoritária) tem skewness > 0
+        self.assertGreater(got["prob_skewness"], 0.0)
 
     def test_colab_notebook_structure_and_python_syntax(self):
-        nb_path = Path(__file__).resolve().parents[1] / "notebooks" / "Random_Forest_Experimentos_Colab.ipynb"
-        self.assertTrue(nb_path.is_file(), f"Notebook não encontrado: {nb_path}")
-        nb = json.loads(nb_path.read_text(encoding="utf-8"))
-        self.assertEqual(nb["nbformat"], 4)
-        self.assertGreaterEqual(len(nb["cells"]), 15)
-        self.assertEqual(nb["metadata"].get("accelerator"), "GPU")
+        nb_dir = Path(__file__).resolve().parents[1] / "notebooks"
+        nb_names = ["Random_Forest_Experimentos_Colab.ipynb"]
+        if (nb_dir / "Random_Forest_Experimentos_Colab_v2.ipynb").is_file():
+            nb_names.append("Random_Forest_Experimentos_Colab_v2.ipynb")
+        for nb_name in nb_names:
+            nb_path = nb_dir / nb_name
+            self.assertTrue(nb_path.is_file(), f"Notebook não encontrado: {nb_path}")
+            nb = json.loads(nb_path.read_text(encoding="utf-8"))
+            self.assertEqual(nb["nbformat"], 4)
+            self.assertGreaterEqual(len(nb["cells"]), 15)
+            self.assertEqual(nb["metadata"].get("accelerator"), "GPU")
 
-        code_cells = [c for c in nb["cells"] if c["cell_type"] == "code"]
-        md_cells = [c for c in nb["cells"] if c["cell_type"] == "markdown"]
-        self.assertGreaterEqual(len(code_cells), 10)
-        self.assertGreaterEqual(len(md_cells), 8)
+            code_cells = [c for c in nb["cells"] if c["cell_type"] == "code"]
+            md_cells = [c for c in nb["cells"] if c["cell_type"] == "markdown"]
+            self.assertGreaterEqual(len(code_cells), 10)
+            self.assertGreaterEqual(len(md_cells), 8)
 
-        for idx, cell in enumerate(code_cells):
-            src = "".join(cell["source"])
-            non_magic = "\n".join(
-                line if not line.lstrip().startswith(("!", "%")) else "pass"
-                for line in src.splitlines()
-            )
-            ast.parse(non_magic, filename=f"colab_cell_{idx}")
+            for idx, cell in enumerate(code_cells):
+                src = "".join(cell["source"])
+                non_magic = "\n".join(
+                    line if not line.lstrip().startswith(("!", "%")) else "pass"
+                    for line in src.splitlines()
+                )
+                ast.parse(non_magic, filename=f"{nb_name}_cell_{idx}")
 
-        full_text = "\n".join("".join(c["source"]) for c in nb["cells"])
-        self.assertIn("drive_full", full_text)
-        self.assertIn("Bilateral_d1_0_r20", full_text)
-        self.assertIn("cuml", full_text)
+            full_text = "\n".join("".join(c["source"]) for c in nb["cells"])
+            self.assertIn("drive_full", full_text)
+            self.assertIn("Bilateral_d1_0_r20", full_text)
+            self.assertIn("cuml", full_text)
+            self.assertIn("binary_prediction_entropy", full_text)
+            self.assertIn("ProbMomentsAccumulator", full_text)
+            self.assertIn("merge_and_save_csv", full_text)
+            self.assertIn("merge_and_save_json_dict", full_text)
+
+    def test_incremental_merge_preserves_previous_experiments(self):
+        from src.model.reporting import merge_and_save_dataframe, merge_and_save_json_dict
+
+        csv_path = self.tmp / "summary_val.csv"
+        df1 = pd.DataFrame([{"experiment": "E1", "f1": 0.36}, {"experiment": "E2", "f1": 0.38}])
+        merge_and_save_dataframe(df1, csv_path, key_columns="experiment")
+
+        df2 = pd.DataFrame([{"experiment": "E4", "f1": 0.379}, {"experiment": "E3", "f1": 0.380}])
+        merged = merge_and_save_dataframe(df2, csv_path, key_columns="experiment")
+        self.assertEqual(merged["experiment"].tolist(), ["E1", "E2", "E3", "E4"])
+
+        # Reexecutar E2 deve atualizar o valor sem duplicar nem apagar E1, E3, E4
+        df3 = pd.DataFrame([{"experiment": "E2", "f1": 0.41}])
+        merged2 = merge_and_save_dataframe(df3, csv_path, key_columns="experiment")
+        self.assertEqual(merged2["experiment"].tolist(), ["E1", "E2", "E3", "E4"])
+        e2_f1 = merged2.loc[merged2["experiment"] == "E2", "f1"].iloc[0]
+        self.assertAlmostEqual(e2_f1, 0.41)
+
+        # Teste com chave composta (tuning_val.csv)
+        tune_path = self.tmp / "tuning_val.csv"
+        merge_and_save_dataframe(
+            pd.DataFrame([
+                {"experiment": "E1", "config_name": "cfg_a", "f1": 0.37},
+                {"experiment": "E2", "config_name": "cfg_a", "f1": 0.39},
+            ]),
+            tune_path,
+            key_columns=("experiment", "config_name"),
+        )
+        tune_merged = merge_and_save_dataframe(
+            pd.DataFrame([
+                {"experiment": "E3", "config_name": "cfg_a", "f1": 0.385},
+                {"experiment": "E2", "config_name": "cfg_a", "f1": 0.40},
+            ]),
+            tune_path,
+            key_columns=("experiment", "config_name"),
+        )
+        self.assertEqual(len(tune_merged), 3)
+        self.assertEqual(tune_merged["experiment"].tolist(), ["E1", "E2", "E3"])
+        self.assertAlmostEqual(
+            tune_merged.loc[tune_merged["experiment"] == "E2", "f1"].iloc[0], 0.40
+        )
+
+        # Teste com JSON de melhores configs (tuned_best_configs.json)
+        json_path = self.tmp / "tuned_best_configs.json"
+        merge_and_save_json_dict({"E2": {"val_f1": 0.39}}, json_path)
+        merged_json = merge_and_save_json_dict({"E1": {"val_f1": 0.37}, "E4": {"val_f1": 0.38}}, json_path)
+        self.assertEqual(list(merged_json.keys()), ["E1", "E2", "E4"])
 
 
 if __name__ == "__main__":

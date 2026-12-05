@@ -12,7 +12,7 @@ import sklearn
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-from src.metrics import calculate_metrics  # noqa: E402
+from src.metrics import binary_prediction_entropy, calculate_metrics, descriptive_prob_stats  # noqa: E402
 from src.model.config import (  # noqa: E402
     BILATERAL_EXPERIMENTS,
     EXPERIMENT_DESCRIPTIONS,
@@ -35,6 +35,87 @@ def save_dataframe(df: pd.DataFrame, filepath: str | Path) -> Path:
     filepath.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(filepath, index=False)
     return filepath
+
+
+def merge_and_save_dataframe(
+    new_df: pd.DataFrame,
+    filepath: str | Path,
+    *,
+    key_columns: str | list[str] | tuple[str, ...] = "experiment",
+    experiment_order: tuple[str, ...] = EXPERIMENT_ORDER,
+) -> pd.DataFrame:
+    """
+    Mescla `new_df` com o CSV já existente em `filepath` (se houver), preservando
+    linhas de outros experimentos/chaves, atualizando chaves reexecutadas
+    (`keep="last"`) e ordenando pela ordem canônica `experiment_order` (E1..E10).
+    """
+    filepath = Path(filepath)
+    keys = [key_columns] if isinstance(key_columns, str) else list(key_columns)
+
+    frames: list[pd.DataFrame] = []
+    if filepath.exists() and filepath.stat().st_size > 0:
+        try:
+            existing_df = pd.read_csv(filepath)
+            if not existing_df.empty:
+                frames.append(existing_df)
+        except pd.errors.EmptyDataError:
+            pass
+
+    if new_df is not None and not new_df.empty:
+        frames.append(new_df)
+
+    if not frames:
+        merged_df = new_df.copy() if new_df is not None else pd.DataFrame()
+    else:
+        merged_df = pd.concat(frames, ignore_index=True)
+        valid_keys = [k for k in keys if k in merged_df.columns]
+        if valid_keys:
+            merged_df = merged_df.drop_duplicates(subset=valid_keys, keep="last")
+        if "experiment" in merged_df.columns:
+            order_map = {exp: idx for idx, exp in enumerate(experiment_order)}
+            sort_cols = ["_exp_rank"] + [k for k in valid_keys if k != "experiment"]
+            merged_df = (
+                merged_df.assign(
+                    _exp_rank=merged_df["experiment"].map(
+                        lambda e: order_map.get(str(e), len(order_map))
+                    )
+                )
+                .sort_values(sort_cols, kind="mergesort")
+                .drop(columns=["_exp_rank"])
+                .reset_index(drop=True)
+            )
+
+    save_dataframe(merged_df, filepath)
+    return merged_df
+
+
+def merge_and_save_json_dict(
+    new_data: dict,
+    filepath: str | Path,
+    *,
+    experiment_order: tuple[str, ...] = EXPERIMENT_ORDER,
+) -> dict:
+    """
+    Mescla `new_data` com o dicionário JSON existente em `filepath`,
+    preservando chaves de outros experimentos e ordenando por `experiment_order`.
+    """
+    filepath = Path(filepath)
+    merged: dict = {}
+    if filepath.exists() and filepath.stat().st_size > 0:
+        with open(filepath, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+            if isinstance(loaded, dict):
+                merged.update(loaded)
+    merged.update(new_data)
+    order_map = {exp: idx for idx, exp in enumerate(experiment_order)}
+    ordered = dict(
+        sorted(
+            merged.items(),
+            key=lambda kv: (order_map.get(str(kv[0]), len(order_map)), str(kv[0])),
+        )
+    )
+    save_json(ordered, filepath)
+    return ordered
 
 
 def collect_run_metadata(extra: dict | None = None) -> dict:
@@ -84,18 +165,21 @@ def save_qualitative_panel(
     downsample_max_side: int = 750,
 ) -> Path:
     """
-    Salva painel qualitativo com 5 visualizações lado a lado:
+    Salva painel qualitativo com 6 visualizações lado a lado:
       1. Imagem Aérea Original (RGB)
       2. Máscara Ground Truth
       3. Mapa de Probabilidade (estrada)
-      4. Máscara Predita (limiar aplicado)
-      5. Mapa de Erros (TP=Verde, FP=Vermelho, FN=Azul)
+      4. Mapa de Incerteza (Entropia Binária H(p))
+      5. Máscara Predita (limiar aplicado)
+      6. Mapa de Erros (TP=Verde, FP=Vermelho, FN=Azul)
     """
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     pred_mask = (prob_map >= threshold).astype(np.uint8)
     metrics = calculate_metrics(pred_mask > 0, gt_mask > 0)
+    entropy_map = binary_prediction_entropy(prob_map).astype(np.float32)
+    desc = descriptive_prob_stats(prob_map, gt_mask)
     error_rgb = build_error_map(pred_mask, gt_mask)
 
     img_rgb = np.clip(img_bgr[:, :, ::-1], 0, 255).astype(np.uint8)
@@ -111,6 +195,7 @@ def save_qualitative_panel(
             interpolation=cv2.INTER_NEAREST,
         )
         prob_disp = cv2.resize(prob_map, new_size, interpolation=cv2.INTER_AREA)
+        ent_disp = cv2.resize(entropy_map, new_size, interpolation=cv2.INTER_AREA)
         pred_disp = cv2.resize(
             pred_mask * 255, new_size, interpolation=cv2.INTER_NEAREST
         )
@@ -118,10 +203,11 @@ def save_qualitative_panel(
     else:
         gt_disp = (gt_mask > 0).astype(np.uint8) * 255
         prob_disp = prob_map
+        ent_disp = entropy_map
         pred_disp = pred_mask * 255
         error_disp = error_rgb
 
-    fig, axes = plt.subplots(1, 5, figsize=(22, 4.8))
+    fig, axes = plt.subplots(1, 6, figsize=(26, 4.8))
     axes[0].imshow(img_rgb)
     axes[0].set_title("Imagem Original (RGB)", fontsize=10)
 
@@ -132,18 +218,23 @@ def save_qualitative_panel(
     axes[2].set_title("Probabilidade (Estrada)", fontsize=10)
     fig.colorbar(im_prob, ax=axes[2], fraction=0.046, pad=0.04)
 
-    axes[3].imshow(pred_disp, cmap="gray")
-    axes[3].set_title(f"Predição (t={threshold:.2f})", fontsize=10)
+    im_ent = axes[3].imshow(ent_disp, cmap="magma", vmin=0.0, vmax=1.0)
+    axes[3].set_title("Incerteza H(p)", fontsize=10)
+    fig.colorbar(im_ent, ax=axes[3], fraction=0.046, pad=0.04)
 
-    axes[4].imshow(error_disp)
-    axes[4].set_title("Erros (TP:Verde | FP:Verm | FN:Azul)", fontsize=10)
+    axes[4].imshow(pred_disp, cmap="gray")
+    axes[4].set_title(f"Predição (t={threshold:.2f})", fontsize=10)
+
+    axes[5].imshow(error_disp)
+    axes[5].set_title("Erros (TP:Verde | FP:Verm | FN:Azul)", fontsize=10)
 
     for ax in axes:
         ax.axis("off")
 
     subtitle = (
         f"{title}  |  F1={metrics['f1']:.4f}  IoU={metrics['iou']:.4f}  "
-        f"Precision={metrics['precision']:.4f}  Recall={metrics['recall']:.4f}  "
+        f"H_mean={desc['pred_entropy_mean']:.4f}  "
+        f"Skew={desc['prob_skewness']:.2f}  Kurt={desc['prob_excess_kurtosis']:.2f}  "
         f"Road%={metrics['pred_road_ratio']*100:.2f}% (GT {metrics['gt_road_ratio']*100:.2f}%)"
     )
     fig.suptitle(subtitle, fontsize=11, fontweight="bold")
@@ -257,6 +348,75 @@ def plot_experiment_comparison(
         saved.append(p3)
 
     return saved
+
+
+def plot_descriptive_uncertainty(
+    summary_df: pd.DataFrame,
+    *,
+    split_label: str,
+    output_dir: str | Path,
+) -> Path | None:
+    """
+    Gera gráfico comparativo da análise descritiva do mapa de probabilidades:
+      1. Entropia binária média das predições (geral, estrada e fundo);
+      2. Assimetria (`prob_skewness`);
+      3. Curtose em excesso (`prob_excess_kurtosis`).
+    """
+    required = {"pred_entropy_mean", "prob_skewness", "prob_excess_kurtosis"}
+    if summary_df is None or summary_df.empty or not required.issubset(summary_df.columns):
+        return None
+
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    df = _sort_experiments_df(summary_df)
+    x = np.arange(len(df))
+    labels = df["experiment"].tolist()
+
+    fig, axes = plt.subplots(1, 3, figsize=(16.5, 4.8))
+
+    # 1. Entropia de predição (geral + classes se disponíveis)
+    ax = axes[0]
+    if {"pred_entropy_road_mean", "pred_entropy_bg_mean"}.issubset(df.columns) and df["pred_entropy_road_mean"].notna().all():
+        w = 0.27
+        ax.bar(x - w, df["pred_entropy_mean"], w, label="Global", color="#264653")
+        ax.bar(x, df["pred_entropy_road_mean"], w, label="Estrada (GT=1)", color="#E76F51")
+        ax.bar(x + w, df["pred_entropy_bg_mean"], w, label="Fundo (GT=0)", color="#2A9D8F")
+        ax.legend(fontsize=8)
+    else:
+        ax.bar(x, df["pred_entropy_mean"], width=0.55, color="#264653")
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, fontsize=8.5)
+    ax.set_ylabel("Entropia binária média (bits)")
+    ax.set_title(f"Incerteza Média H(p) ({split_label})")
+    ax.grid(axis="y", linestyle="--", alpha=0.4)
+
+    # 2. Assimetria
+    ax = axes[1]
+    b_sk = ax.bar(x, df["prob_skewness"], width=0.55, color="#457B9D")
+    ax.bar_label(b_sk, fmt="%.2f", padding=2, fontsize=8)
+    ax.axhline(0.0, color="gray", linestyle=":", linewidth=1)
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, fontsize=8.5)
+    ax.set_ylabel("Assimetria (Skewness)")
+    ax.set_title(f"Assimetria de prob_map ({split_label})")
+    ax.grid(axis="y", linestyle="--", alpha=0.4)
+
+    # 3. Curtose em excesso
+    ax = axes[2]
+    b_ku = ax.bar(x, df["prob_excess_kurtosis"], width=0.55, color="#8E44AD")
+    ax.bar_label(b_ku, fmt="%.2f", padding=2, fontsize=8)
+    ax.axhline(0.0, color="gray", linestyle=":", linewidth=1)
+    ax.set_xticks(x)
+    ax.set_xticklabels(labels, fontsize=8.5)
+    ax.set_ylabel("Curtose em excesso")
+    ax.set_title(f"Curtose de prob_map ({split_label})")
+    ax.grid(axis="y", linestyle="--", alpha=0.4)
+
+    fig.tight_layout()
+    out_path = output_dir / f"descriptive_uncertainty_{split_label.lower()}.png"
+    fig.savefig(out_path, dpi=220, bbox_inches="tight")
+    plt.close(fig)
+    return out_path
 
 
 def plot_threshold_curves(
@@ -414,6 +574,33 @@ def generate_research_summary_markdown(
         lines.append("")
 
     if ref_df is not None and not ref_df.empty:
+        desc_cols = [
+            c
+            for c in (
+                "experiment",
+                "pred_entropy_mean",
+                "pred_entropy_road_mean",
+                "pred_entropy_bg_mean",
+                "prob_mean",
+                "prob_std",
+                "prob_skewness",
+                "prob_excess_kurtosis",
+            )
+            if c in ref_df.columns
+        ]
+        if len(desc_cols) > 1:
+            sub_d = _sort_experiments_df(ref_df)[desc_cols]
+            lines += [f"## 4. Análise Descritiva da Incerteza do Modelo (`prob_map` em `{ref_split}`)", ""]
+            lines.append("| " + " | ".join(desc_cols) + " |")
+            lines.append("| " + " | ".join(["---"] * len(desc_cols)) + " |")
+            for _, r in sub_d.iterrows():
+                vals = [
+                    f"{r[c]:.4f}" if isinstance(r[c], (float, np.floating)) and pd.notna(r[c]) else str(r[c])
+                    for c in desc_cols
+                ]
+                lines.append("| " + " | ".join(vals) + " |")
+            lines.append("")
+
         by_exp = {r["experiment"]: r for _, r in ref_df.iterrows()}
 
         def _delta(a: str, b: str, col: str = "f1") -> str:
@@ -426,7 +613,7 @@ def generate_research_summary_markdown(
             return "dados pendentes"
 
         lines += [
-            f"## 4. Análise das 6 Perguntas de Pesquisa (base: `{ref_split}`)",
+            f"## 5. Análise das 6 Perguntas de Pesquisa (base: `{ref_split}`)",
             "",
             f"1. **Sobel melhora a segmentação?** F1: {_delta('E2', 'E1', 'f1')} | IoU: {_delta('E2', 'E1', 'iou')}.",
             f"2. **Respostas LoG contribuem?** E3 vs E1 (F1): {_delta('E3', 'E1', 'f1')} | E4 vs E1 (F1): {_delta('E4', 'E1', 'f1')}.",

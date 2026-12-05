@@ -1,3 +1,4 @@
+import hashlib
 import os
 import numpy as np
 import cv2
@@ -1023,6 +1024,202 @@ def load_experiment_preprocessed(
     return preprocessed_data
 
 
+def _derive_image_seed(image_id: str, random_state: int) -> int:
+    """
+    Deriva uma semente determinística independente por imagem a partir de
+    `(random_state, image_id)`. Garante que a amostragem de uma imagem não
+    dependa da ordem de listagem em `metadata.csv` nem da presença de outras
+    imagens na partição.
+    """
+    digest = hashlib.blake2b(
+        f"{int(random_state)}:{image_id}".encode("utf-8"),
+        digest_size=8,
+    ).digest()
+    return int.from_bytes(digest, byteorder="little", signed=False)
+
+
+def build_sampling_manifest(
+        dataset_path,
+        *,
+        split: Literal["train", "test", "val"],
+        n_road: int = 200,
+        n_background: int = 600,
+        random_state: int = 42,
+        verbose: bool = False
+) -> dict[str, dict]:
+    """
+    Executa `sample_pixels()` uma única vez por imagem da partição (lendo apenas
+    as máscaras binárias, sem carregar imagens originais ou pré-processamentos)
+    e constrói um manifesto de amostragem compartilhado entre todos os
+    experimentos (E1–E10).
+
+    Returns
+    -------
+    dict[str, dict]
+        {
+            "<image_id>": {
+                "pixel_indices": np.ndarray (N_i,) int64,
+                "labels": np.ndarray (N_i,) uint8,
+                "shape": (H, W)
+            },
+            ...
+        }
+    """
+    image_paths, label_paths = load_dataset(str(dataset_path), split=split)
+    if not image_paths:
+        raise ValueError(f"Nenhuma imagem encontrada na partição '{split}'.")
+
+    manifest: dict[str, dict] = {}
+    total_road = 0
+    total_bg = 0
+
+    for image_path, label_path in zip(image_paths, label_paths):
+        stem = Path(image_path).stem
+        if stem in manifest:
+            raise ValueError(f"Identificador de imagem duplicado na partição '{split}': {stem}")
+
+        mask = load_binary_mask(label_path)
+        img_rng = np.random.default_rng(_derive_image_seed(stem, random_state))
+        pixel_indices, labels = sample_pixels(
+            mask,
+            n_road=n_road,
+            n_background=n_background,
+            rng=img_rng,
+        )
+
+        manifest[stem] = {
+            "pixel_indices": np.asarray(pixel_indices, dtype=np.int64),
+            "labels": np.asarray(labels, dtype=np.uint8),
+            "shape": (int(mask.shape[0]), int(mask.shape[1])),
+        }
+        total_road += int(np.sum(labels == 1))
+        total_bg += int(np.sum(labels == 0))
+        del mask
+
+    if verbose:
+        print(
+            f"[MANIFEST] split={split} | imagens={len(manifest)} | "
+            f"road={total_road} | bg={total_bg} | total={total_road + total_bg}"
+        )
+
+    return manifest
+
+
+def save_sampling_manifest(manifest: dict[str, dict], filepath: str | Path) -> Path:
+    """
+    Salva o manifesto de amostragem em `.npz` comprimido (sem pickle),
+    portável entre diferentes ambientes e versões do NumPy.
+    """
+    filepath = Path(filepath)
+    filepath.parent.mkdir(parents=True, exist_ok=True)
+
+    image_ids = list(manifest.keys())
+    offsets = np.zeros(len(image_ids) + 1, dtype=np.int64)
+    shapes = np.zeros((len(image_ids), 2), dtype=np.int32)
+    idx_chunks = []
+    lbl_chunks = []
+
+    cursor = 0
+    for i, img_id in enumerate(image_ids):
+        entry = manifest[img_id]
+        pix = np.asarray(entry["pixel_indices"], dtype=np.int64)
+        lbl = np.asarray(entry["labels"], dtype=np.uint8)
+        if pix.shape != lbl.shape:
+            raise ValueError(f"Manifesto inconsistente em '{img_id}': {pix.shape} vs {lbl.shape}")
+        idx_chunks.append(pix)
+        lbl_chunks.append(lbl)
+        if "shape" in entry and entry["shape"] is not None:
+            shapes[i] = (int(entry["shape"][0]), int(entry["shape"][1]))
+        cursor += len(pix)
+        offsets[i + 1] = cursor
+
+    all_indices = np.concatenate(idx_chunks) if idx_chunks else np.empty(0, dtype=np.int64)
+    all_labels = np.concatenate(lbl_chunks) if lbl_chunks else np.empty(0, dtype=np.uint8)
+
+    np.savez_compressed(
+        filepath,
+        image_ids=np.asarray(image_ids, dtype=str),
+        offsets=offsets,
+        shapes=shapes,
+        pixel_indices=all_indices,
+        labels=all_labels,
+    )
+    return filepath
+
+
+def load_sampling_manifest(filepath: str | Path) -> dict[str, dict]:
+    """Carrega um manifesto de amostragem salvo por `save_sampling_manifest()`."""
+    filepath = Path(filepath)
+    with np.load(filepath, allow_pickle=False) as archive:
+        image_ids = archive["image_ids"]
+        offsets = archive["offsets"]
+        shapes = archive["shapes"]
+        all_indices = archive["pixel_indices"]
+        all_labels = archive["labels"]
+
+    manifest: dict[str, dict] = {}
+    for i, img_id in enumerate(image_ids.tolist()):
+        start = int(offsets[i])
+        end = int(offsets[i + 1])
+        h, w = int(shapes[i, 0]), int(shapes[i, 1])
+        manifest[str(img_id)] = {
+            "pixel_indices": all_indices[start:end].astype(np.int64, copy=True),
+            "labels": all_labels[start:end].astype(np.uint8, copy=True),
+            "shape": (h, w) if (h > 0 and w > 0) else None,
+        }
+    return manifest
+
+
+def build_or_load_sampling_manifest(
+        dataset_path,
+        *,
+        split: Literal["train", "test", "val"],
+        cache_dir: str | Path | None = None,
+        n_road: int = 200,
+        n_background: int = 600,
+        random_state: int = 42,
+        force_rebuild: bool = False,
+        verbose: bool = True
+) -> dict[str, dict]:
+    """
+    Carrega o manifesto de amostragem persistido em `cache_dir` ou gera e salva
+    um novo manifesto garantindo reutilização exata dos mesmos pixels em E1–E10.
+    """
+    manifest_file = None
+    if cache_dir is not None:
+        cache_path = Path(cache_dir)
+        cache_path.mkdir(parents=True, exist_ok=True)
+        manifest_file = (
+            cache_path
+            / f"sampling_manifest_{split}_r{n_road}_b{n_background}_s{random_state}.npz"
+        )
+        if manifest_file.exists() and not force_rebuild:
+            manifest = load_sampling_manifest(manifest_file)
+            if verbose:
+                total_samples = sum(len(v["labels"]) for v in manifest.values())
+                print(
+                    f"[MANIFEST] Carregado de {manifest_file} "
+                    f"| imagens={len(manifest)} | amostras={total_samples}"
+                )
+            return manifest
+
+    manifest = build_sampling_manifest(
+        dataset_path,
+        split=split,
+        n_road=n_road,
+        n_background=n_background,
+        random_state=random_state,
+        verbose=verbose,
+    )
+
+    if manifest_file is not None:
+        save_sampling_manifest(manifest, manifest_file)
+        if verbose:
+            print(f"[MANIFEST] Salvo em {manifest_file}")
+
+    return manifest
+
+
 def build_rf_dataset(
         dataset_path,
         *,
@@ -1032,62 +1229,21 @@ def build_rf_dataset(
         n_background=600,
         random_state=42,
         preprocessed_paths: dict[str, Path | str] | None = None,
+        sampling_manifest: dict[str, dict] | None = None,
+        return_pixel_indices: bool = False,
         verbose: bool = True
 ):
     """
     Constrói o dataset de características amostradas para treinamento
     do Random Forest.
 
-    O método percorre as imagens da partição selecionada, identifica os
-    pixels de estrada e fundo e seleciona uma quantidade limitada de
-    amostras de cada classe por imagem.
+    Quando `sampling_manifest` é fornecido, reutiliza exatamente os
+    `pixel_indices` e `labels` pré-selecionados para cada imagem (sem chamar
+    `sample_pixels()` novamente), garantindo amostragem idêntica entre todos os
+    experimentos E1–E10.
 
-    As características são construídas somente para os pixels
-    selecionados, evitando a criação de uma matriz completa de
-    características para cada imagem.
-
-    O OpenCV é utilizado exclusivamente para carregar imagens.
-    Todas as transformações são realizadas manualmente com NumPy.
-
-    Parameters
-    ----------
-    dataset_path : str | Path
-        Diretório do dataset original.
-
-    experiment : str
-        Identificador do experimento (E1 até E10).
-
-    split : Literal["train", "test", "val"]
-        Partição utilizada.
-
-    n_road : int
-        Quantidade máxima de pixels de estrada selecionados por imagem.
-
-    n_background : int
-        Quantidade máxima de pixels de fundo selecionados por imagem.
-
-    random_state : int
-        Semente para reprodução da amostragem.
-
-    preprocessed_paths : dict | None
-        Mapa opcional substituindo `PREPROCESSED_PATHS`.
-
-    verbose : bool
-        Se True, imprime progresso por imagem e resumo final.
-
-    Returns
-    -------
-    X : np.ndarray
-        Matriz bidimensional de características, com formato (N, C),
-        contendo somente os pixels selecionados.
-
-    y : np.ndarray
-        Vetor de classes correspondentes, com formato (N,).
-        Os valores são 0 para fundo e 1 para estrada.
-
-    image_ids : np.ndarray
-        Identificador da imagem de origem de cada amostra, com formato
-        (N,).
+    Quando `sampling_manifest` é None, mantém o comportamento original de
+    amostragem com `sample_pixels()`.
     """
 
     if experiment not in RF_EXPERIMENTS:
@@ -1096,7 +1252,7 @@ def build_rf_dataset(
             f"Experimento desconhecido: {experiment}"
         )
 
-    rng = np.random.default_rng(random_state)
+    rng = np.random.default_rng(random_state) if sampling_manifest is None else None
 
     # --------------------------------------------------------
     # Carregamento dos dados
@@ -1116,6 +1272,7 @@ def build_rf_dataset(
     X_list = []
     y_list = []
     image_ids_list = []
+    pixel_indices_list = []
 
     # --------------------------------------------------------
     # Processamento das imagens
@@ -1149,15 +1306,38 @@ def build_rf_dataset(
             )
 
         # --------------------------------------------------------
-        # Amostragem dos pixels
+        # Amostragem dos pixels (via manifesto ou sob demanda)
         # --------------------------------------------------------
 
-        pixel_indices, y_img = sample_pixels(
-            mask,
-            n_road=n_road,
-            n_background=n_background,
-            rng=rng
-        )
+        if sampling_manifest is not None:
+            if image_path.stem not in sampling_manifest:
+                raise KeyError(
+                    f"Imagem '{image_path.stem}' não encontrada no sampling_manifest "
+                    f"(partição '{split}')."
+                )
+            entry = sampling_manifest[image_path.stem]
+            expected_shape = entry.get("shape")
+            if expected_shape is not None and tuple(expected_shape) != mask.shape:
+                raise ValueError(
+                    f"Dimensão da máscara diverge do manifesto em '{image_path.stem}': "
+                    f"{mask.shape} vs {expected_shape}"
+                )
+            pixel_indices = np.asarray(entry["pixel_indices"], dtype=np.intp)
+            y_img = np.asarray(entry["labels"], dtype=np.uint8)
+
+            # Valida correspondência entre rótulos do manifesto e a máscara real
+            mask_labels = (mask.reshape(-1)[pixel_indices] > 0).astype(np.uint8)
+            if not np.array_equal(y_img, mask_labels):
+                raise ValueError(
+                    f"Rótulos do sampling_manifest divergem da máscara em '{image_path.stem}'."
+                )
+        else:
+            pixel_indices, y_img = sample_pixels(
+                mask,
+                n_road=n_road,
+                n_background=n_background,
+                rng=rng
+            )
 
         # --------------------------------------------------------
         # Carregamento dos pré-processamentos da imagem atual
@@ -1186,6 +1366,8 @@ def build_rf_dataset(
 
         X_list.append(X_img)
         y_list.append(y_img)
+        if return_pixel_indices:
+            pixel_indices_list.append(np.asarray(pixel_indices, dtype=np.int64))
 
         image_ids_list.extend(
             [image_path.stem] * len(y_img)
@@ -1250,6 +1432,12 @@ def build_rf_dataset(
         print(f"Total de amostras: {len(y)}")
         print("=" * 60)
 
+    if return_pixel_indices:
+        all_pixel_indices = np.concatenate(pixel_indices_list, axis=0).astype(
+            np.int64, copy=False
+        )
+        return X, y, image_ids, all_pixel_indices
+
     return X, y, image_ids
 
 
@@ -1263,13 +1451,14 @@ def build_or_load_cached_dataset(
         n_background: int = 600,
         random_state: int = 42,
         preprocessed_paths: dict[str, Path | str] | None = None,
+        sampling_manifest: dict[str, dict] | None = None,
         force_rebuild: bool = False,
         verbose: bool = True
 ):
     """
-    Constrói o conjunto amostrado via `build_rf_dataset()` ou recarrega de cache
-    `.npz` em `cache_dir` quando disponível, preservando exatamente a mesma
-    configuração de amostragem (`n_road`, `n_background`, `random_state`).
+    Constrói o conjunto amostrado via `build_rf_dataset()` (reutilizando
+    `sampling_manifest` quando fornecido) ou recarrega de cache `.npz` em
+    `cache_dir`. Persiste também `pixel_indices` no cache para rastreabilidade.
     """
     cache_file = None
     if cache_dir is not None:
@@ -1292,7 +1481,7 @@ def build_or_load_cached_dataset(
                 )
             return X, y, image_ids
 
-    X, y, image_ids = build_rf_dataset(
+    X, y, image_ids, pixel_indices = build_rf_dataset(
         dataset_path,
         experiment=experiment,
         split=split,
@@ -1300,6 +1489,8 @@ def build_or_load_cached_dataset(
         n_background=n_background,
         random_state=random_state,
         preprocessed_paths=preprocessed_paths,
+        sampling_manifest=sampling_manifest,
+        return_pixel_indices=True,
         verbose=verbose,
     )
 
@@ -1309,6 +1500,7 @@ def build_or_load_cached_dataset(
             X=X.astype(np.float32, copy=False),
             y=y.astype(np.uint8, copy=False),
             image_ids=np.asarray(image_ids, dtype=str),
+            pixel_indices=pixel_indices.astype(np.int64, copy=False),
         )
         if verbose:
             print(f"[CACHE] Salvo em {cache_file}")

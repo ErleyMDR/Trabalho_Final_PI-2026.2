@@ -1,12 +1,16 @@
 import gc
 import time
 from pathlib import Path
-from typing import Literal, Sequence
+from typing import Callable, Literal, Sequence
 
 import numpy as np
 
 from dataset.dataset import load_dataset
-from src.metrics import calculate_metrics, metrics_from_confusion
+from src.metrics import (
+    ProbMomentsAccumulator,
+    calculate_metrics,
+    metrics_from_confusion,
+)
 from src.model.config import DEFAULT_BATCH_SIZE, EXPERIMENT_ORDER, THRESHOLD_GRID
 from src.model.data_preparation import (
     PREPROCESSED_PATHS,
@@ -193,6 +197,7 @@ def evaluate_full_split(
     preprocessed_paths: dict[str, Path | str] | None = None,
     max_images: int | None = None,
     qualitative_indices: Sequence[int] = (),
+    on_image_evaluated: Callable[..., None] | None = None,
     verbose: bool = True,
 ) -> dict:
     """
@@ -234,6 +239,8 @@ def evaluate_full_split(
 
     qualitative_set = set(qualitative_indices)
     qualitative_samples: list[dict] = []
+    prob_acc = ProbMomentsAccumulator()
+    per_image_descriptive: list[dict] = []
 
     peak_ram_mb = get_process_ram_mb()
     total_pixels = 0
@@ -263,6 +270,9 @@ def evaluate_full_split(
         total_inference_s += img_infer_s
         total_pixels += int(gt_bool.size)
 
+        img_desc = prob_acc.update(prob_map, gt_bool)
+        per_image_descriptive.append({"image_id": img_id, **img_desc})
+
         for t in thresholds_clean:
             pred_bool = prob_map >= t
             m = calculate_metrics(pred_bool, gt_bool)
@@ -290,6 +300,15 @@ def evaluate_full_split(
                     "gt_mask": gt_mask.copy(),
                     "prob_map": prob_map.copy(),
                 }
+            )
+
+        if on_image_evaluated is not None:
+            on_image_evaluated(
+                idx=idx,
+                image_id=img_id,
+                img_bgr=img_bgr,
+                gt_mask=gt_mask,
+                prob_map=prob_map,
             )
 
         current_ram = get_process_ram_mb()
@@ -336,12 +355,34 @@ def evaluate_full_split(
             }
         )
 
+    prob_descriptive_summary = prob_acc.finalize()
+    desc_keys = (
+        "prob_mean",
+        "prob_std",
+        "prob_skewness",
+        "prob_excess_kurtosis",
+        "pred_entropy_mean",
+        "pred_entropy_road_mean",
+        "pred_entropy_bg_mean",
+    )
+    for k in desc_keys:
+        vals = [r[k] for r in per_image_descriptive if r[k] is not None]
+        if vals:
+            arr = np.asarray(vals, dtype=np.float64)
+            prob_descriptive_summary[f"{k}_macro_mean"] = float(np.mean(arr))
+            prob_descriptive_summary[f"{k}_macro_std"] = float(np.std(arr))
+        else:
+            prob_descriptive_summary[f"{k}_macro_mean"] = None
+            prob_descriptive_summary[f"{k}_macro_std"] = None
+
     return {
         "experiment": experiment,
         "split": split,
         "thresholds": thresholds_clean,
         "threshold_summary": threshold_summary,
         "per_image_by_threshold": per_image_by_threshold,
+        "prob_descriptive_summary": prob_descriptive_summary,
+        "per_image_descriptive": per_image_descriptive,
         "timing": {
             "n_images": len(image_paths),
             "total_pixels": total_pixels,
