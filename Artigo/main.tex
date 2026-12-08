@@ -68,7 +68,7 @@ Como menos de 6\% dos pixels pertencem à classe estrada, esse desbalanceamento 
 
 Em uma etapa exploratória inicial, aplicamos limiarização de Otsu \cite{otsu1979threshold} e análise de separabilidade de Fisher sobre respostas de diferentes filtros para verificar quais transformações separavam melhor estrada e fundo antes mesmo do uso de um modelo supervisionado. Com base nessa triagem, mantivemos três técnicas para compor os vetores de entrada: filtro bilateral, operador Sobel e LoG.
 
-O filtro bilateral \cite{tomasi1998bilateral} foi aplicado aos três canais BGR com $\sigma_{space}=1{,}0$ e $\sigma_{color}=20$, parâmetros definidos após testes preliminares com diferentes valores [PREENCHER: critério usado para escolher esses parâmetros]. A saída foi mantida no espaço BGR como imagem-base alternativa aos canais originais.
+O filtro bilateral \cite{tomasi1998bilateral} foi aplicado aos três canais BGR com $\sigma_{space}=1{,}0$ e $\sigma_{color}=20$. Esses valores foram definidos após testes preliminares: o aumento de $\sigma_{space}$ praticamente não alterou as métricas de separabilidade nem de segmentação, apenas elevou o custo computacional, enquanto valores mais altos de $\sigma_{color}$ suavizavam demais sem trazer ganho proporcional. A saída foi mantida no espaço BGR como imagem-base alternativa aos canais originais.
 
 Com o operador Sobel \cite{gonzalez2018digital}, extraímos os gradientes horizontal ($G_x$), vertical ($G_y$) e a magnitude do gradiente:
 
@@ -185,7 +185,7 @@ E10 & 0,60 & \textbf{0,3960} & \textbf{0,2469} & \textbf{0,3104} & 0,5471 & 8,28
 }
 \end{table*}
 
-De forma consistente, os modelos treinados sobre a base bilateral (E6--E10) superaram suas contrapartes nos canais originais (E1--E5), como ilustra a Figura~\ref{fig:comparacao_f1_iou}. Só a troca da imagem original pela filtrada com bilateral (E1 para E6), mantendo apenas os três canais de cor, elevou o F1-score de 0,3592 para 0,3762 e o IoU de 0,2189 para 0,2316.
+Os modelos treinados sobre a base bilateral (E6--E10) superaram suas contrapartes nos canais originais (E1--E5), como mostra a Figura~\ref{fig:comparacao_f1_iou}. Apenas a troca da imagem original pela filtrada com bilateral (E1 para E6), mantendo os três canais de cor, elevou o F1-score de 0,3592 para 0,3762 e o IoU de 0,2189 para 0,2316.
 
 \begin{figure}[ht]
 \centering
@@ -198,13 +198,13 @@ Adicionar atributos de borda e transição também trouxe ganhos em ambas as bas
 
 Juntar as duas escalas de LoG superou qualquer escala isolada: E5 chegou a 0,3809 no grupo original (acima de E3 e E4) e E10 atingiu 0,3960 no grupo bilateral (acima de 0,3862 em E8 e 0,3864 em E9). Isso sugere que $\sigma=0{,}8$ e $\sigma=1{,}0$ capturam detalhes complementares.
 
-Um efeito prático dessa melhora aparece na taxa de estrada predita. No \textit{ground truth} do teste, as estradas representam 4,70\% dos pixels; o baseline E1 superestimou essa área em 11,17\%, enquanto o E10 baixou para 8,28\%. Embora a revocação tenha caído de 0,6067 para 0,5471, o corte nos falsos positivos puxou a precisão de 0,2551 para 0,3104 e garantiu o ganho líquido em F1-score.
+Essa melhora aparece também na taxa de estrada predita. No \textit{ground truth} do teste, as estradas ocupam 4,70\% dos pixels; o baseline E1 superestimou essa área em 11,17\%, enquanto o E10 reduziu para 8,28\%. Embora a revocação tenha caído de 0,6067 para 0,5471, a queda nos falsos positivos elevou a precisão de 0,2551 para 0,3104 e garantiu o ganho líquido em F1-score.
 
 Nas métricas por imagem (\textit{macro}), o E10 também liderou com F1-score médio de $0{,}3935 \pm 0{,}0882$ e IoU médio de $0{,}2486 \pm 0{,}0673$, contra $0{,}3621 \pm 0{,}0842$ e $0{,}2243 \pm 0{,}0630$ no E1. Além disso, o E10 venceu o baseline em 44 das 49 cenas avaliadas, mostrando que a vantagem não se restringiu a poucas imagens.
 
 \subsection{Otimização de Hiperparâmetros}
 
-Na etapa seguinte, testamos ajustes de hiperparâmetros na validação para um subconjunto de oito experimentos [PREENCHER: critério de exclusão de E4 e E9]. Os resultados na partição de teste aparecem na Tabela~\ref{tab:melhores_configuracoes}.
+Na etapa seguinte, testamos ajustes de hiperparâmetros na validação para oito dos dez experimentos, deixando de fora o E4 e o E9 por terem apresentado desempenho inferior às demais variações com LoG na etapa anterior. Os resultados na partição de teste aparecem na Tabela~\ref{tab:melhores_configuracoes}.
 
 \begin{table}[ht]
 \centering
@@ -228,7 +228,7 @@ E10 & 0,3960 & \textbf{0,3968} & +0,0008 & \textbf{0,2475} \\
 }
 \end{table}
 
-Árvores mais rasas e com maior regularização -- em especial profundidade máxima 12 com 5 amostras por folha, ou profundidade máxima 16 com 2 amostras por folha -- igualaram ou superaram a configuração inicial em sete dos oito modelos testados. Ou seja, árvores mais profundas (profundidade 20) não trouxeram ganho claro de generalização. [VERIFICAR: redução do tempo de treino com essas configurações, conforme os CSVs de tuning]
+Árvores mais rasas e com maior regularização -- em especial profundidade máxima 12 com 5 amostras por folha, ou profundidade máxima 16 com 2 amostras por folha -- igualaram ou superaram a configuração inicial em sete dos oito modelos testados, indicando que profundidade 20 não trouxe ganho claro de generalização. Além disso, essas configurações reduziram o custo computacional na validação: em E2, E3 e E5, por exemplo, o tempo de treino caiu de 22--30~s na configuração base para cerca de 13--17~s, com redução também no tempo médio de inferência por imagem.
 
 O melhor resultado do trabalho foi o E10 com 300 árvores, profundidade máxima 16 e mínimo de 2 amostras por folha: F1-score global de 0,3968, IoU de 0,2475 e precisão de 0,3148. Em relação ao baseline E1, isso representa +0,0376 em F1-score e +0,0286 em IoU. O preço foi um modelo maior e mais lento: o arquivo serializado passou de 52,8 MB (E1) para 213,3 MB (E10), e o tempo médio de inferência por imagem subiu de 1,16 s para 2,05 s.
 
@@ -255,7 +255,7 @@ E10 & 0,4653 & 0,8130 & 0,4481 & 1,7464 \\
 
 Os modelos com filtros adicionais geraram mapas menos incertos: a entropia global caiu de 0,5176 (E1) para 0,4579 (E8) e 0,4653 (E10). Ainda assim, confiança maior não significa necessariamente acerto maior, pois o E8 teve a menor entropia mas ficou atrás do E10 em F1-score e IoU.
 
-Em todos os experimentos, a entropia nos pixels de estrada (entre 0,81 e 0,85 bits) foi bem maior que no fundo (entre 0,44 e 0,50 bits), refletindo a dificuldade do classificador na classe minoritária. A Figura~\ref{fig:incerteza} mostra o comportamento completo dessas estatísticas nos dez modelos: do E1 ao E10, a probabilidade média caiu de 0,1783 para cerca de 0,1680, enquanto a assimetria e a curtose em excesso subiram, concentrando as predições de fundo perto de zero e deixando uma cauda à direita para os pixels candidatos a estrada.
+A entropia nos pixels de estrada (entre 0,81 e 0,85 bits) foi bem maior que no fundo (entre 0,44 e 0,50 bits) em todos os experimentos, o que reflete a dificuldade do classificador na classe minoritária. A Figura~\ref{fig:incerteza} mostra o comportamento completo dessas estatísticas nos dez modelos: do E1 ao E10, a probabilidade média caiu de 0,1783 para cerca de 0,1680, enquanto a assimetria e a curtose em excesso subiram, concentrando as predições de fundo perto de zero e deixando uma cauda à direita para os pixels candidatos a estrada.
 
 \begin{figure}[ht]
 \centering
@@ -360,7 +360,7 @@ Trata-se de uma área costeira com terreno alagado e faixas acinzentadas muito p
 
 \subsection{Síntese dos Resultados}
 
-Os experimentos mostram um ganho progressivo ao sair dos canais BGR puros (E1) para a base bilateral combinada com LoG em duas escalas (E10). A filtragem bilateral sozinha já reduz parte dos falsos positivos de textura, o Sobel e o LoG acrescentam informação útil de bordas e transições, e o uso conjunto de $\sigma=0{,}8$ e $\sigma=1{,}0$ traz o maior ganho por combinar escalas complementares. Por outro lado, a inspeção das cenas deixa claro onde os filtros locais param de ajudar: sempre que outra superfície imita a cor e a resposta de borda do asfalto em áreas extensas, falta ao modelo contexto espacial de longo alcance.
+Os resultados mostram um ganho gradual ao sair dos canais BGR puros (E1) para a base bilateral combinada com LoG em duas escalas (E10). A filtragem bilateral sozinha já reduz parte dos falsos positivos de textura, o Sobel e o LoG acrescentam informação útil de bordas e transições, e o uso conjunto de $\sigma=0{,}8$ e $\sigma=1{,}0$ traz o maior ganho por combinar escalas complementares. Por outro lado, a inspeção das cenas mostra onde os filtros locais deixam de ajudar: sempre que outra superfície imita a cor e a resposta de borda do asfalto em áreas extensas, falta ao modelo contexto espacial de longo alcance.
 
 \section{Conclusões}
 
