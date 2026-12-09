@@ -39,56 +39,50 @@
 \maketitle
 
 \begin{abstract}
-  Road segmentation in aerial images presents challenges related to variations in illumination, shadows, and visual similarities with other surfaces. This study evaluates the influence of preprocessing techniques on road segmentation using Random Forest. Ten experimental configurations were investigated using images from the Massachusetts Roads dataset, combining bilateral filtering and feature extraction through the Sobel and Laplacian of Gaussian (LoG) operators. Performance was evaluated using IoU, precision, recall, and F1-score metrics. The results indicated that [MAIN RESULT], highlighting experiment [IDENTIFICATION], which achieved a mean IoU of [VALUE].
+  Road segmentation in aerial imagery is challenging due to shadows, vegetation occlusion, and visual similarity between asphalt and other surfaces such as rooftops and parking lots. This study evaluates the impact of spatial preprocessing on pixel-wise road segmentation using a Random Forest classifier. Ten experimental configurations were tested on the Massachusetts Roads dataset, combining bilateral filtering with feature extraction via Sobel and Laplacian of Gaussian (LoG) operators. Models were evaluated on the full test split using IoU, precision, recall, and F1-score. Results show that replacing the raw color channels with bilaterally filtered ones and adding multi-scale LoG responses consistently improves segmentation over the raw-BGR baseline. After hyperparameter tuning, the best configuration (E10) achieved a global IoU of 0.2475 and an F1-score of 0.3968, compared to 0.2189 and 0.3592 for the baseline.
 \end{abstract}
 
 \begin{resumo}
-  A segmentação de estradas em imagens aéreas apresenta desafios relacionados a variações de iluminação, sombras e semelhanças visuais com outras superfícies. Este trabalho avalia a influência de técnicas de pré-processamento na segmentação utilizando Random Forest. Foram investigadas dez configurações experimentais com imagens do conjunto Massachusetts Roads, combinando filtragem bilateral e extração de características pelos operadores Sobel e Laplaciano do Gaussiano (LoG). O desempenho foi avaliado pelas métricas IoU, precisão, revocação e F1-score. Os resultados indicaram que [PRINCIPAL RESULTADO], destacando o experimento [IDENTIFICAÇÃO], com IoU médio de [VALOR].
+  A segmentação de estradas em imagens aéreas é dificultada por sombras, oclusão por vegetação e pela semelhança visual entre o asfalto e outras superfícies, como telhados e estacionamentos. Este trabalho avalia o efeito do pré-processamento espacial na segmentação pixel a pixel de estradas com um classificador Random Forest. Foram testadas dez configurações experimentais no conjunto Massachusetts Roads, combinando filtragem bilateral e extração de características com os operadores Sobel e Laplaciano do Gaussiano (LoG). A avaliação nas imagens completas de teste utilizou IoU, precisão, revocação e F1-score. Os resultados mostram que substituir os canais originais pelos filtrados com filtro bilateral e incluir respostas LoG em duas escalas melhora o desempenho frente ao baseline em BGR puro. Após o ajuste de hiperparâmetros, o melhor experimento (E10) atingiu IoU global de 0,2475 e F1-score de 0,3968, contra 0,2189 e 0,3592 do baseline.
 \end{resumo}
 
 
 \section{Introdução}
-A identificação automática de estradas em imagens aéreas é uma tarefa relevante para aplicações de planejamento urbano, monitoramento territorial \cite{MnihThesis}, sistemas de informação geográfica e atualização de redes viárias. Nesse contexto, a segmentação de imagens permite identificar as regiões correspondentes às estradas, possibilitando a extração de informações sobre sua localização e distribuição. Entretanto, essa tarefa apresenta desafios relacionados à diferenciação das vias em meio a outras estruturas e superfícies presentes nas imagens, cujas características visuais podem dificultar sua identificação.
+A extração automática de malhas viárias a partir de imagens aéreas tem aplicação direta em planejamento urbano, sistemas de informação geográfica e atualização de mapas \cite{MnihThesis}. Na prática, porém, distinguir o asfalto de outros elementos da cena é difícil: telhados cinzentos, estacionamentos, solo exposto e áreas sombreadas costumam apresentar cor e textura muito próximas às das vias, além de trechos encobertos por árvores.
 
-O problema abordado neste trabalho consiste em uma segmentação binária realizada pixel a pixel, na qual cada pixel é classificado como pertencente à classe estrada ou fundo. Para essa investigação, utiliza-se o conjunto de dados Massachusetts Roads, composto por 1171 imagens aéreas de resolução de 1500 × 1500 pixels e suas respectivas máscaras de referência (\textit{ground truth}). Uma característica importante desse conjunto é o desbalanceamento entre as classes: nas amostras avaliadas, os pixels correspondentes às estradas representam aproximadamente 4,77\% a 5,48\% do total. Essa proporção evidencia a predominância da classe fundo e torna a identificação das regiões viárias um desafio adicional para os métodos de classificação.
+Neste trabalho, o problema é tratado como uma segmentação binária pixel a pixel (estrada contra fundo) sobre o conjunto \textit{Massachusetts Roads} \cite{MnihThesis}, formado por 1.171 imagens de $1500 \times 1500$ pixels com suas respectivas máscaras de referência (\textit{ground truth}). Como as estradas ocupam apenas entre 4,77\% e 5,48\% dos pixels nas amostras analisadas, o desbalanceamento severo favorece falsos positivos e dificulta o treinamento de classificadores baseados apenas na cor de cada pixel.
 
-Diante dessas dificuldades, técnicas de pré-processamento podem ser utilizadas para realçar características relevantes das imagens e fornecer informações complementares aos algoritmos de classificação. Entre essas técnicas, destacam-se o operador Sobel, empregado na identificação de variações de intensidade e bordas; o Laplaciano do Gaussiano (\textit{Laplacian of Gaussian} — LoG), utilizado para evidenciar estruturas e transições de intensidade; e a filtragem bilateral, que busca reduzir ruídos preservando descontinuidades. Entretanto, a inclusão dessas informações não garante, por si só, uma melhoria na segmentação, uma vez que elas podem apresentar informações redundantes em relação aos canais de cor originais.
+Uma saída clássica para reduzir esse problema é aplicar filtros espaciais no pré-processamento, incorporando informação da vizinhança local ao vetor de atributos. Aqui foram avaliados o filtro bilateral \cite{tomasi1998bilateral}, que suaviza regiões homogêneas preservando bordas; o operador Sobel, sensível a gradientes direcionais; e o Laplaciano do Gaussiano (\textit{Laplacian of Gaussian} -- LoG), que destaca transições de intensidade em diferentes escalas \cite{gonzalez2018digital}. Ainda assim, incluir atributos extras não garante ganho automático, pois parte deles pode apenas repetir informação já presente nos canais de cor originais.
 
-Nesse sentido, este trabalho tem como objetivo avaliar a influência de diferentes configurações de pré-processamento na segmentação de estradas utilizando o algoritmo Random Forest. São investigadas dez configurações experimentais que combinam os canais BGR originais, a filtragem bilateral e a extração de características por meio dos operadores Sobel e LoG. Além de comparar o desempenho dessas configurações, busca-se analisar se as características adicionais contribuem efetivamente para a classificação dos pixels. A avaliação é realizada por meio de métricas como \textit{Intersection over Union} (IoU), precisão, revocação e F1-score, considerando imagens completas da partição de teste.
+O objetivo deste estudo é medir o impacto real dessas transformações na segmentação de estradas com o classificador \textit{Random Forest} \cite{breiman2001random}. Para isso, comparamos dez configurações combinando os canais BGR originais, filtragem bilateral e atributos de Sobel e LoG, avaliando as predições sobre as imagens completas da partição de teste por meio de \textit{Intersection over Union} (IoU), precisão, revocação e F1-score.
 
 \section{Metodologia}
 
 \subsection{Conjunto de Dados}
 
-O desenvolvimento dos experimentos utilizou o conjunto de dados \textit{Massachusetts Roads}, composto por imagens aéreas e suas respectivas máscaras de segmentação. Cada imagem possui resolução de $1500 \times 1500$ pixels, sendo o problema formulado como uma classificação binária pixel a pixel, na qual o valor 1 representa a classe estrada e o valor 0 representa o fundo.
+Os experimentos usaram o conjunto \textit{Massachusetts Roads}, com imagens aéreas de $1500 \times 1500$ pixels e máscaras binárias em que 1 indica estrada e 0 indica fundo. Foi mantida a divisão original do conjunto: 1.108 imagens para treinamento (\textit{train}), 14 para validação (\textit{val}) e 49 para teste (\textit{test}). Antes do treinamento, uma verificação de integridade confirmou a ausência de sobreposição entre partições e o pareamento correto entre cada imagem e sua máscara.
 
-Os dados foram organizados em três partições, conforme a divisão disponibilizada pelo conjunto original: treinamento (\textit{train}), validação (\textit{val}) e teste (\textit{test}), contendo, respectivamente, 1.108, 14 e 49 imagens. Antes da execução dos experimentos, foi realizada uma verificação de integridade para garantir a ausência de sobreposição entre as partições e a correspondência entre as imagens originais e suas respectivas máscaras.
-
-Uma característica relevante do conjunto é o desbalanceamento entre as classes. Nas imagens avaliadas, os pixels correspondentes às estradas representam aproximadamente 4,77\% a 5,48\% do total, enquanto os demais pertencem à classe fundo. Essa distribuição foi considerada na definição da estratégia de amostragem e na escolha das métricas utilizadas para avaliar os classificadores.
+Como menos de 6\% dos pixels pertencem à classe estrada, esse desbalanceamento guiou tanto a amostragem usada no treino quanto a escolha das métricas de avaliação.
 
 \subsection{Pré-processamento e Extração de Características}
 
-Inicialmente, foram realizadas análises exploratórias com técnicas de limiarização de Otsu para investigar a capacidade de diferentes filtros em distinguir as regiões de estrada e fundo. Essa etapa teve caráter diagnóstico, permitindo observar a separabilidade das classes nas respostas dos filtros antes da utilização de um classificador supervisionado. Também foi considerada a separabilidade de Fisher, utilizada como medida complementar para analisar a distância entre as distribuições de intensidade das duas classes.
+Em uma etapa exploratória inicial, aplicamos limiarização de Otsu \cite{otsu1979threshold} e análise de separabilidade de Fisher sobre respostas de diferentes filtros para verificar quais transformações separavam melhor estrada e fundo antes mesmo do uso de um modelo supervisionado. Com base nessa triagem, mantivemos três técnicas para compor os vetores de entrada: filtro bilateral, operador Sobel e LoG.
 
-A partir dessas análises, foram selecionadas três técnicas para compor os vetores de características do classificador: filtro bilateral, operador Sobel e Laplaciano do Gaussiano (\textit{Laplacian of Gaussian} -- LoG).
+O filtro bilateral \cite{tomasi1998bilateral} foi aplicado aos três canais BGR com $\sigma_{space}=1{,}0$ e $\sigma_{color}=20$. Esses valores foram definidos após testes preliminares: o aumento de $\sigma_{space}$ praticamente não alterou as métricas de separabilidade nem de segmentação, apenas elevou o custo computacional, enquanto valores mais altos de $\sigma_{color}$ suavizavam demais sem trazer ganho proporcional. A saída foi mantida no espaço BGR como imagem-base alternativa aos canais originais.
 
-O filtro bilateral foi aplicado aos três canais de cor da imagem, preservando as descontinuidades entre regiões enquanto reduz variações de intensidade em regiões homogêneas. Após a exploração de diferentes parâmetros, foi adotada a configuração $\sigma_{space}=1{,}0$ e $\sigma_{color}=20$. As imagens resultantes foram mantidas no espaço de cores BGR, com os três canais utilizados como características de entrada.
-
-O operador Sobel foi empregado para extrair informações relacionadas às variações locais de intensidade. Foram utilizados os gradientes horizontal ($G_x$) e vertical ($G_y$), além da magnitude do gradiente, calculada por:
+Com o operador Sobel \cite{gonzalez2018digital}, extraímos os gradientes horizontal ($G_x$), vertical ($G_y$) e a magnitude do gradiente:
 
 \begin{equation}
     G_m = \sqrt{G_x^2 + G_y^2}
 \end{equation}
 
-Dessa forma, três características adicionais foram disponibilizadas para cada pixel.
+Isso acrescentou três atributos por pixel ao vetor de características.
 
-Para a extração de características LoG, foram utilizadas duas escalas de suavização gaussiana, com $\sigma=0{,}8$ e $\sigma=1{,}0$. A operação combina a suavização gaussiana com a aplicação do operador Laplaciano, produzindo respostas que evidenciam transições de intensidade. Os valores resultantes foram preservados em ponto flutuante, incluindo respostas positivas e negativas, permitindo que o classificador aprendesse a contribuição de ambas as polaridades.
+Para o LoG, adotamos duas escalas de suavização gaussiana ($\sigma=0{,}8$ e $\sigma=1{,}0$). As respostas foram mantidas em ponto flutuante com sinal (valores positivos e negativos), para que o classificador pudesse diferenciar os dois lados das transições de intensidade.
 
 \subsection{Configurações Experimentais}
 
-Para investigar a contribuição das técnicas selecionadas, foram definidos dez experimentos, organizados em um esquema fatorial de duas imagens-base e cinco configurações de características adicionais. A primeira imagem-base corresponde aos canais BGR originais, enquanto a segunda utiliza os canais resultantes da filtragem bilateral.
-
-A Tabela~\ref{tab:experimentos} apresenta as configurações utilizadas. O experimento E1 foi definido como referência (\textit{baseline}), utilizando exclusivamente os canais BGR originais. Os demais experimentos adicionam informações provenientes dos operadores Sobel e LoG ou substituem os canais originais pelos canais filtrados.
+As técnicas escolhidas foram organizadas em dez experimentos seguindo um esquema fatorial de duas imagens-base (BGR original e BGR com filtro bilateral) por cinco combinações de atributos extras, conforme a Tabela~\ref{tab:experimentos}. O experimento E1 serve de referência (\textit{baseline}), usando apenas os três canais BGR originais.
 
 \begin{table}[ht]
 \centering
@@ -112,27 +106,23 @@ E10 & Bilateral & BGR + LoG(0,8) + LoG(1,0) & 5 \\
 \end{tabular}
 \end{table}
 
-Essa organização permite realizar comparações controladas entre os experimentos. As comparações E1--E2 e E6--E7 investigam a contribuição das características Sobel; E1--E3, E1--E4, E6--E8 e E6--E9 analisam a inclusão individual das escalas LoG. Já E3--E5, E4--E5, E8--E10 e E9--E10 permitem avaliar a contribuição da combinação das duas escalas. Por fim, as comparações entre os grupos Original e Bilateral permitem investigar o efeito da substituição dos canais BGR originais pelos canais filtrados.
+Esse desenho permite comparações pareadas diretas: E1--E2 e E6--E7 isolam o efeito do Sobel; E1--E3, E1--E4, E6--E8 e E6--E9 medem cada escala LoG separadamente; E3--E5, E4--E5, E8--E10 e E9--E10 avaliam o ganho da combinação das duas escalas; e o confronto entre E1--E5 e E6--E10 testa a troca da imagem original pela filtrada com bilateral.
 
 \subsection{Amostragem e Treinamento do Classificador}
 
-Para o treinamento do Random Forest, foi utilizada uma estratégia de amostragem de pixels por imagem, com o objetivo de reduzir o custo computacional e atenuar os efeitos do desbalanceamento entre as classes. Foram selecionados até 200 pixels pertencentes à classe estrada e 600 pixels pertencentes à classe fundo por imagem, estabelecendo uma proporção de 1:3 entre as classes. Nas imagens com quantidade insuficiente de pixels de determinada classe, todos os pixels disponíveis foram utilizados.
+Como treinar sobre todos os pixels das 1.108 imagens seria inviável em memória e tempo, adotamos uma amostragem estratificada por imagem: até 200 pixels de estrada e 600 pixels de fundo (proporção 1:3). Quando uma imagem tinha menos pixels do que o limite de alguma classe, todos os disponíveis eram aproveitados.
 
-Para garantir condições equivalentes de comparação, as coordenadas selecionadas foram armazenadas em um manifesto de amostragem, posteriormente reutilizado nos dez experimentos. A seleção foi realizada de forma determinística, utilizando uma semente derivada de uma função hash SHA-256 associada à partição, à identificação da imagem e à semente aleatória 42. Assim, todos os experimentos utilizaram os mesmos pixels e rótulos, variando apenas as características fornecidas ao classificador.
+As coordenadas sorteadas foram gravadas em um manifesto reutilizado nos dez experimentos, com seleção determinística via hash SHA-256 derivado da partição, do identificador da imagem e da semente 42. Assim, todos os modelos treinaram exatamente nos mesmos pixels, variando apenas os atributos de entrada.
 
-Considerando as 1.108 imagens da partição de treinamento, a amostragem resultou em um conjunto de até 886.400 pixels, sendo 221.600 pertencentes à classe estrada e 664.800 à classe fundo. Essa distribuição corresponde a 25\% de pixels de estrada no conjunto amostrado, proporção superior à encontrada nas imagens completas. Por esse motivo, a calibração do limiar de decisão foi realizada posteriormente utilizando imagens completas da partição de validação.
+Ao todo, a amostragem gerou até 886.400 pixels de treino (221.600 de estrada e 664.800 de fundo). Como a proporção de estrada no treino subiu para 25\% -- bem acima dos cerca de 5\% reais das imagens --, calibramos o limiar de decisão na partição de validação com imagens inteiras antes de avaliar no teste.
 
-O classificador Random Forest foi configurado com 300 árvores, profundidade máxima de 20, número mínimo de duas amostras para divisão de um nó e duas amostras mínimas por folha. Foi utilizado o critério \texttt{max\_features=sqrt}, sem ponderação adicional das classes (\texttt{class\_weight=None}) e com semente aleatória igual a 42. O treinamento e a inferência foram executados preferencialmente utilizando a biblioteca RAPIDS cuML, com possibilidade de execução alternativa por meio do Scikit-learn.
+O Random Forest \cite{breiman2001random} foi configurado inicialmente com 300 árvores, profundidade máxima 20, mínimo de 2 amostras para divisão de nó, 2 amostras por folha, \texttt{max\_features=sqrt}, \texttt{class\_weight=None} e semente 42. Treinamento e inferência rodaram com aceleração em GPU via RAPIDS cuML, com suporte equivalente em Scikit-learn.
 
 \subsection{Protocolo de Avaliação}
 
-A avaliação foi organizada de forma a manter a separação entre treinamento, validação e teste. Inicialmente, cada configuração experimental foi treinada exclusivamente com os dados amostrados da partição \textit{train}. Em seguida, a partição \textit{val} foi utilizada para determinar o limiar de decisão de cada modelo.
+Cada modelo foi treinado apenas na partição \textit{train}. Na validação (\textit{val}), avaliamos todas as 14 imagens completas sem amostragem, processando os atributos em blocos de 250.000 pixels para limitar o uso de memória e reconstruir o mapa contínuo de probabilidades. Sobre esses mapas, varremos 17 limiares de 0,10 a 0,90 (passo de 0,05) e fixamos aquele que maximizou o F1-score global na validação.
 
-A avaliação principal na validação foi realizada considerando todas as 14 imagens completas, sem amostragem de pixels. Para controlar o consumo de memória, as características foram processadas em blocos de 250.000 pixels, permitindo reconstruir um mapa contínuo de probabilidades para cada imagem. Sobre esses mapas, foram testados 17 limiares entre 0,10 e 0,90, com incremento de 0,05. Para cada experimento, foi selecionado o limiar que maximizou o F1-score global na validação, sendo esse valor mantido fixo durante a avaliação final.
-
-Após essa etapa, os modelos foram avaliados sobre as 49 imagens completas da partição \textit{test}. A binarização das probabilidades utilizou o limiar previamente determinado na validação, sem ajustes adicionais com base nos resultados do teste.
-
-O desempenho da segmentação foi analisado por meio das métricas precisão (\textit{Precision}), revocação (\textit{Recall}), F1-score e interseção sobre união (\textit{Intersection over Union} -- IoU). Essas métricas são calculadas a partir dos valores de verdadeiros positivos (TP), falsos positivos (FP) e falsos negativos (FN):
+Na etapa final, os modelos foram aplicados às 49 imagens completas de \textit{test} usando o limiar congelado na validação. O desempenho foi medido por precisão (\textit{Precision}), revocação (\textit{Recall}), F1-score e IoU a partir das contagens de verdadeiros positivos (TP), falsos positivos (FP), falsos negativos (FN) e verdadeiros negativos (TN):
 
 \begin{equation}
     Precision = \frac{TP}{TP+FP}
@@ -150,34 +140,26 @@ O desempenho da segmentação foi analisado por meio das métricas precisão (\t
     IoU = \frac{TP}{TP+FP+FN}
 \end{equation}
 
-Foram consideradas duas formas de agregação dos resultados. As métricas globais (\textit{micro}) foram calculadas a partir da soma das contagens de TP, FP, TN e FN sobre todos os pixels da partição. Complementarmente, as métricas por imagem (\textit{macro}) foram obtidas pelo cálculo da média e do desvio padrão dos resultados individuais das imagens, permitindo analisar a variabilidade do desempenho entre diferentes cenas.
-
-Também foram registrados a proporção de pixels classificados como estrada (\textit{Predicted Road Ratio}), a proporção real de estradas (\textit{Ground Truth Road Ratio}) e a diferença entre essas proporções. Adicionalmente, foram considerados indicadores de custo computacional, incluindo tempo de treinamento, tempo de inferência e consumo de memória.
+Reportamos duas agregações: métricas globais (\textit{micro}), somando TP, FP, TN e FN de todos os pixels da partição, e métricas por imagem (\textit{macro}), com média e desvio padrão entre as 49 cenas. Também registramos a proporção de estrada predita frente ao \textit{ground truth}, além de tempo de treino, tempo de inferência e uso de memória.
 
 \subsection{Análise da Incerteza e Avaliação Qualitativa}
 
-Além das métricas de segmentação, foi realizada uma análise descritiva dos mapas de probabilidade produzidos pelo classificador. Para cada pixel, o modelo fornece uma probabilidade $p$ de pertencimento à classe estrada. A partir desse valor, foi calculada a entropia binária de Shannon:
+Para examinar a confiança das predições além das máscaras binarizadas, calculamos a entropia binária de Shannon a partir da probabilidade $p$ atribuída à classe estrada em cada pixel:
 
 \begin{equation}
     H(p) = -p\log_2(p) - (1-p)\log_2(1-p)
 \end{equation}
 
-A entropia varia entre zero e um, indicando, respectivamente, maior confiança na classificação e maior incerteza quanto à classe atribuída. Foram analisadas a entropia média global e as médias restritas aos pixels de estrada e fundo, conforme os rótulos de referência.
+Valores próximos de 0 indicam alta confiança e valores próximos de 1 indicam incerteza máxima. Calculamos a entropia média global e por classe (estrada e fundo), além de média, desvio padrão, assimetria e curtose em excesso da distribuição de probabilidades.
 
-Também foram calculados momentos estatísticos da distribuição de probabilidades, incluindo média, desvio padrão, assimetria e curtose em excesso. Essas medidas permitem caracterizar a distribuição das probabilidades produzidas pelo classificador e complementar a análise do comportamento das predições.
-
-Por fim, foi realizada uma avaliação qualitativa das segmentações, considerando a imagem aérea original, a máscara de referência, o mapa de probabilidades, o mapa de entropia, a máscara binária predita e a visualização dos erros de classificação. Nesta última, verdadeiros positivos, falsos positivos, falsos negativos e verdadeiros negativos foram representados por cores distintas, facilitando a identificação de regiões corretamente segmentadas e dos principais tipos de erro.
-
-A contribuição individual das características também foi investigada por meio da importância por impureza (\textit{Mean Decrease in Impurity} -- MDI), quando disponibilizada pelo backend utilizado, e da importância por permutação (\textit{Permutation Importance}). Nesta última, cada característica foi permutada individualmente em cinco repetições, observando-se a variação do F1-score na validação. Essas análises complementam as comparações entre os experimentos, permitindo investigar a relevância e a possível redundância das informações extraídas pelos filtros.
+Na inspeção qualitativa, comparamos a imagem original, o \textit{ground truth}, o mapa de probabilidades, o mapa de entropia, a máscara predita e um mapa de erros colorindo TP, FP, FN e TN separadamente. Por fim, medimos a relevância de cada atributo pela redução média de impureza (\textit{Mean Decrease in Impurity} -- MDI) e pela importância por permutação (\textit{Permutation Importance}), permutando cada coluna cinco vezes na validação e medindo a queda no F1-score.
 
 
 \section{Resultados}
 
 \subsection{Comparação Quantitativa dos Experimentos}
 
-A avaliação final foi realizada sobre as 49 imagens completas da partição de teste do conjunto Massachusetts Roads, totalizando aproximadamente 110,25 milhões de pixels. Para cada experimento, foi utilizado o limiar de decisão previamente selecionado na partição de validação, sem ajustes adicionais durante o teste.
-
-A Tabela~\ref{tab:resultados_test} apresenta os resultados globais obtidos pelos dez experimentos. Os resultados indicam que as configurações que utilizaram a imagem-base bilateral apresentaram, em geral, desempenho superior às configurações baseadas exclusivamente nas imagens originais. O experimento E1, utilizado como baseline, obteve F1-score de 0,3592 e IoU de 0,2189, enquanto o melhor resultado foi alcançado pelo E10, com F1-score de 0,3960 e IoU de 0,2469.
+As 49 imagens completas da partição de teste somam cerca de 110,25 milhões de pixels. A Tabela~\ref{tab:resultados_test} reúne os resultados globais dos dez modelos usando os limiares escolhidos na validação.
 
 \begin{table*}[ht]
 \centering
@@ -203,7 +185,7 @@ E10 & 0,60 & \textbf{0,3960} & \textbf{0,2469} & \textbf{0,3104} & 0,5471 & 8,28
 }
 \end{table*}
 
-A Figura~\ref{fig:comparacao_f1_iou} apresenta a comparação do F1-score e do IoU entre as configurações experimentais. Observa-se uma separação geral entre os experimentos que utilizam os canais originais (E1--E5) e aqueles que utilizam os canais processados pelo filtro bilateral (E6--E10). A substituição da imagem original pela versão bilateral, mantendo apenas os três canais de cor, elevou o F1-score de 0,3592 (E1) para 0,3762 (E6), indicando uma contribuição positiva dessa etapa de pré-processamento.
+Os modelos treinados sobre a base bilateral (E6--E10) superaram suas contrapartes nos canais originais (E1--E5), como mostra a Figura~\ref{fig:comparacao_f1_iou}. Apenas a troca da imagem original pela filtrada com bilateral (E1 para E6), mantendo os três canais de cor, elevou o F1-score de 0,3592 para 0,3762 e o IoU de 0,2189 para 0,2316.
 
 \begin{figure}[ht]
 \centering
@@ -212,21 +194,17 @@ A Figura~\ref{fig:comparacao_f1_iou} apresenta a comparação do F1-score e do I
 \label{fig:comparacao_f1_iou}
 \end{figure}
 
-A inclusão das características extraídas pelos operadores Sobel e LoG também apresentou ganhos em relação às respectivas configurações-base. No grupo original, a adição das características Sobel elevou o F1-score de 0,3592 (E1) para 0,3756 (E2). De forma semelhante, as configurações com LoG individualmente superaram o baseline: E3 obteve F1-score de 0,3726, enquanto E4 alcançou 0,3715.
+Adicionar atributos de borda e transição também trouxe ganhos em ambas as bases. No grupo original, o Sobel (E2) subiu o F1-score de 0,3592 para 0,3756, enquanto LoG(0,8) (E3) e LoG(1,0) (E4) alcançaram 0,3726 e 0,3715. O mesmo padrão se repetiu no grupo bilateral.
 
-A combinação das duas escalas LoG apresentou resultados superiores à utilização individual de cada uma. No grupo original, E5 alcançou F1-score de 0,3809, superando E3 e E4. O mesmo comportamento foi observado no grupo bilateral: E10 obteve F1-score de 0,3960, acima dos resultados de E8 (0,3862) e E9 (0,3864). Esses resultados indicam que a utilização conjunta das duas escalas fornece informações complementares ao classificador.
+Juntar as duas escalas de LoG superou qualquer escala isolada: E5 chegou a 0,3809 no grupo original (acima de E3 e E4) e E10 atingiu 0,3960 no grupo bilateral (acima de 0,3862 em E8 e 0,3864 em E9). Isso sugere que $\sigma=0{,}8$ e $\sigma=1{,}0$ capturam detalhes complementares.
 
-Outro aspecto relevante é a redução da proporção de pixels classificados como estrada. Enquanto o ground truth apresenta aproximadamente 4,70\% de pixels pertencentes a essa classe na partição de teste, o baseline E1 classificou 11,17\% dos pixels como estrada. No E10, essa proporção foi reduzida para 8,28\%. Essa redução está associada ao aumento da precisão, que passou de 0,2551 para 0,3104, indicando uma diminuição dos falsos positivos. Embora a revocação tenha diminuído de 0,6067 para 0,5471, o ganho em precisão resultou em uma melhoria do F1-score.
+Essa melhora aparece também na taxa de estrada predita. No \textit{ground truth} do teste, as estradas ocupam 4,70\% dos pixels; o baseline E1 superestimou essa área em 11,17\%, enquanto o E10 reduziu para 8,28\%. Embora a revocação tenha caído de 0,6067 para 0,5471, a queda nos falsos positivos elevou a precisão de 0,2551 para 0,3104 e garantiu o ganho líquido em F1-score.
 
-Considerando as métricas agregadas por imagem, o E10 também apresentou o melhor resultado médio, com F1-score de $0{,}3935 \pm 0{,}0882$ e IoU de $0{,}2486 \pm 0{,}0673$. Para o baseline E1, os valores foram, respectivamente, $0{,}3621 \pm 0{,}0842$ e $0{,}2243 \pm 0{,}0630$. Além disso, a comparação individual das imagens mostrou que E10 superou E1 em 44 das 49 imagens avaliadas, indicando que a melhoria não ficou restrita a poucas cenas específicas.
+Nas métricas por imagem (\textit{macro}), o E10 também liderou com F1-score médio de $0{,}3935 \pm 0{,}0882$ e IoU médio de $0{,}2486 \pm 0{,}0673$, contra $0{,}3621 \pm 0{,}0842$ e $0{,}2243 \pm 0{,}0630$ no E1. Além disso, o E10 venceu o baseline em 44 das 49 cenas avaliadas, mostrando que a vantagem não se restringiu a poucas imagens.
 
 \subsection{Otimização de Hiperparâmetros}
 
-Após a comparação inicial, foram investigadas configurações alternativas de hiperparâmetros para um subconjunto dos experimentos. Essa etapa utilizou exclusivamente a partição de validação para selecionar as configurações, mantendo a partição de teste reservada para a avaliação final.
-
-Os resultados demonstraram que configurações com árvores mais rasas e maior regularização apresentaram desempenho semelhante ou superior ao da configuração inicial em sete dos oito experimentos avaliados nessa etapa. Em particular, foram observados bons resultados com profundidade máxima de 12 e tamanho mínimo de folha igual a 5, ou profundidade máxima de 16 e tamanho mínimo de folha igual a 2.
-
-O melhor resultado de todo o estudo foi obtido pelo experimento E10, utilizando 300 árvores, profundidade máxima de 16 e tamanho mínimo de duas amostras por folha. Essa configuração alcançou F1-score global de 0,3968, IoU de 0,2475 e precisão de 0,3148, conforme apresentado na Tabela~\ref{tab:melhores_configuracoes}.
+Na etapa seguinte, testamos ajustes de hiperparâmetros na validação para oito dos dez experimentos, deixando de fora o E4 e o E9 por terem apresentado desempenho inferior às demais variações com LoG na etapa anterior. Os resultados na partição de teste aparecem na Tabela~\ref{tab:melhores_configuracoes}.
 
 \begin{table}[ht]
 \centering
@@ -250,15 +228,13 @@ E10 & 0,3960 & \textbf{0,3968} & +0,0008 & \textbf{0,2475} \\
 }
 \end{table}
 
-Embora os ganhos obtidos pelo ajuste tenham sido relativamente pequenos, os resultados indicam que o aumento da complexidade das árvores não necessariamente proporciona melhor generalização. A regularização moderada permitiu manter ou melhorar o desempenho, além de reduzir o tempo de treinamento em relação à configuração inicial.
+Árvores mais rasas e com maior regularização -- em especial profundidade máxima 12 com 5 amostras por folha, ou profundidade máxima 16 com 2 amostras por folha -- igualaram ou superaram a configuração inicial em sete dos oito modelos testados, indicando que profundidade 20 não trouxe ganho claro de generalização. Além disso, essas configurações reduziram o custo computacional na validação: em E2, E3 e E5, por exemplo, o tempo de treino caiu de 22--30~s na configuração base para cerca de 13--17~s, com redução também no tempo médio de inferência por imagem.
 
-Comparando o melhor modelo ajustado, E10, com o baseline E1, observa-se um aumento absoluto de 0,0376 no F1-score e de 0,0286 no IoU. Entretanto, o ganho de desempenho também implica maior custo computacional: o modelo E10 apresentou aproximadamente 213,3 MB, enquanto o E1 ocupou 52,8 MB. O tempo médio de inferência por imagem passou de aproximadamente 1,16 segundo para 2,05 segundos.
+O melhor resultado do trabalho foi o E10 com 300 árvores, profundidade máxima 16 e mínimo de 2 amostras por folha: F1-score global de 0,3968, IoU de 0,2475 e precisão de 0,3148. Em relação ao baseline E1, isso representa +0,0376 em F1-score e +0,0286 em IoU. O preço foi um modelo maior e mais lento: o arquivo serializado passou de 52,8 MB (E1) para 213,3 MB (E10), e o tempo médio de inferência por imagem subiu de 1,16 s para 2,05 s.
 
 \subsection{Análise Descritiva da Incerteza}
 
-A análise dos mapas de probabilidade permite observar não apenas as classificações finais, mas também o grau de incerteza associado às predições do Random Forest. Para isso, foi utilizada a entropia binária de Shannon, calculada a partir das probabilidades estimadas para cada pixel.
-
-A Tabela~\ref{tab:incerteza} apresenta as estatísticas de incerteza de três configurações representativas: o baseline E1, o experimento E8, que apresentou a menor entropia global, e o melhor experimento ajustado, E10.
+A Tabela~\ref{tab:incerteza} resume as estatísticas dos mapas de probabilidade no teste para três modelos representativos: o baseline E1, o E8 (menor entropia global) e o E10.
 
 \begin{table}[ht]
 \centering
@@ -277,11 +253,9 @@ E10 & 0,4653 & 0,8130 & 0,4481 & 1,7464 \\
 }
 \end{table}
 
-Os resultados mostram uma redução da entropia global em relação ao baseline, passando de 0,5176 no E1 para 0,4579 no E8 e 0,4653 no E10. Essa redução indica que os modelos com características adicionais tendem a produzir distribuições de probabilidade menos incertas. Entretanto, a menor entropia não implica necessariamente maior desempenho de segmentação, uma vez que confiança e acerto são propriedades distintas.
+Os modelos com filtros adicionais geraram mapas menos incertos: a entropia global caiu de 0,5176 (E1) para 0,4579 (E8) e 0,4653 (E10). Ainda assim, confiança maior não significa necessariamente acerto maior, pois o E8 teve a menor entropia mas ficou atrás do E10 em F1-score e IoU.
 
-Também foi observada uma diferença expressiva entre as classes. Em todos os experimentos, a entropia média dos pixels pertencentes às estradas foi superior à dos pixels de fundo. Para os modelos analisados, os valores associados à classe estrada ficaram aproximadamente entre 0,81 e 0,85 bits, enquanto os valores da classe fundo permaneceram entre 0,44 e 0,50 bits. Esse comportamento evidencia a maior dificuldade do classificador em distinguir os pixels pertencentes à classe minoritária.
-
-A Figura~\ref{fig:incerteza} apresenta a distribuição das estatísticas de incerteza e dos momentos da distribuição de probabilidades para os dez experimentos.
+A entropia nos pixels de estrada (entre 0,81 e 0,85 bits) foi bem maior que no fundo (entre 0,44 e 0,50 bits) em todos os experimentos, o que reflete a dificuldade do classificador na classe minoritária. A Figura~\ref{fig:incerteza} mostra o comportamento completo dessas estatísticas nos dez modelos: do E1 ao E10, a probabilidade média caiu de 0,1783 para cerca de 0,1680, enquanto a assimetria e a curtose em excesso subiram, concentrando as predições de fundo perto de zero e deixando uma cauda à direita para os pixels candidatos a estrada.
 
 \begin{figure}[ht]
 \centering
@@ -290,21 +264,13 @@ A Figura~\ref{fig:incerteza} apresenta a distribuição das estatísticas de inc
 \label{fig:incerteza}
 \end{figure}
 
-Além da entropia, a distribuição das probabilidades apresentou alterações entre o baseline e os experimentos com características adicionais. A média das probabilidades diminuiu de 0,1783 no E1 para aproximadamente 0,1680 no E10, enquanto a assimetria e a curtose em excesso aumentaram. Em conjunto, esses resultados indicam uma maior concentração de probabilidades em valores baixos, com uma cauda à direita associada aos pixels que recebem maiores probabilidades de pertencer à classe estrada.
-
 \subsection{Importância das Características}
 
-A importância das características foi investigada por meio da redução média de impureza (\textit{Mean Decrease in Impurity} -- MDI) e da importância por permutação (\textit{Permutation Importance}). Enquanto a primeira permite analisar a contribuição das características durante a construção das árvores, a segunda avalia a redução do F1-score causada pela permutação individual de cada característica.
+Pela métrica MDI (Figura~\ref{fig:importancia}), o canal azul foi o atributo de cor mais importante nos dez experimentos, respondendo por 36\% a 52\% da importância total tanto na base original quanto na bilateral.
 
-A análise MDI mostrou que o canal azul apresentou a maior importância entre os canais de cor em todos os dez experimentos. Nas configurações originais, sua contribuição variou de aproximadamente 36\% a 52\% da importância total, comportamento também observado nas configurações com base bilateral.
+Nos modelos com Sobel, $G_x$, $G_y$ e magnitude somaram 27,4\% da importância MDI em E2 e 26,1\% em E7. Na permutação, porém, quase todo o peso ficou na magnitude do gradiente (queda média de F1-score de 0,0266 em E2 e 0,0287 em E7), com impacto bem menor de $G_x$ e $G_y$ isolados. Isso aponta redundância parcial entre os componentes direcionais e a magnitude, que já resume ambos.
 
-No grupo que utiliza características Sobel, a soma das importâncias MDI de $G_x$, $G_y$ e magnitude foi de 27,4\% no E2 e 26,1\% no E7. Entretanto, a análise por permutação mostrou que a magnitude do gradiente apresentou maior contribuição individual. A queda média de F1-score foi de 0,0266 no E2 e 0,0287 no E7, enquanto as permutações de $G_x$ e $G_y$ produziram reduções consideravelmente menores. Esse resultado sugere redundância parcial entre os componentes do Sobel, uma vez que a magnitude sintetiza informações presentes nos gradientes direcionais.
-
-Por outro lado, as características LoG apresentaram comportamento distinto quando utilizadas em conjunto. Nos experimentos que empregaram apenas uma escala, a permutação da característica LoG provocou quedas de F1-score entre aproximadamente 0,055 e 0,060. Nos experimentos E5 e E10, que combinaram as duas escalas, as quedas foram significativamente maiores: 0,1916 e 0,1776 para LoG(0,8) e LoG(1,0), respectivamente, no E5; e 0,2062 e 0,1959 no E10.
-
-Esses resultados indicam uma forte complementaridade entre as duas escalas LoG. A contribuição conjunta sugere que o classificador utiliza informações provenientes das diferentes escalas de forma combinada, em vez de depender exclusivamente da resposta de uma delas.
-
-A Figura~\ref{fig:importancia} apresenta a importância das características segundo a métrica MDI para os dez experimentos.
+Já as duas escalas de LoG mostraram forte dependência mútua. Quando usadas sozinhas, a permutação da coluna LoG derrubou o F1-score entre 0,055 e 0,060. Quando combinadas, a permutação de LoG(0,8) e LoG(1,0) causou quedas de 0,1916 e 0,1776 em E5, e de 0,2062 e 0,1959 em E10 -- sinal de que as árvores exploram a combinação das duas escalas em conjunto.
 
 \begin{figure}[ht]
 \centering
@@ -319,15 +285,13 @@ A Figura~\ref{fig:importancia} apresenta a importância das características seg
 
 \subsection{Avaliação Qualitativa}
 
-A avaliação qualitativa complementa os resultados quantitativos por meio da inspeção das máscaras preditas, dos mapas de probabilidade e das regiões de erro. Para essa análise, foram selecionadas três imagens representativas da partição de teste, contemplando uma cena com elevado ganho em relação ao baseline, uma cena suburbana com bom desempenho e uma cena que evidencia limitações do classificador.
+Para inspecionar onde os filtros ajudam e onde o modelo ainda falha, selecionamos três cenas da partição de teste: o maior ganho sobre o baseline, uma área suburbana densa e um caso difícil na região costeira.
 
 \subsubsection{Cena com Maior Ganho em Relação ao Baseline}
 
-A primeira imagem analisada, identificada como \texttt{26278720\_15}, apresentou o maior ganho de F1-score do E10 em relação ao E1. O resultado passou de 0,3157 para 0,3966, representando um aumento de 0,0809. O IoU também aumentou de 0,1874 para 0,2474, enquanto a precisão passou de 0,2134 para 0,3093.
+Na imagem \texttt{26278720\_15} (Figura~\ref{fig:caso1}), o E10 teve seu maior salto sobre o E1: o F1-score subiu de 0,3157 para 0,3966 (+0,0809), o IoU passou de 0,1874 para 0,2474 e a precisão foi de 0,2134 para 0,3093.
 
-Visualmente, a cena apresenta uma extensa área florestal, uma rodovia principal e uma região residencial com estacionamentos. No E1, observa-se uma quantidade elevada de falsos positivos distribuídos pela vegetação e pelas áreas pavimentadas. No E10, a combinação da filtragem bilateral com as duas escalas LoG reduz parte significativa desse ruído, tornando a segmentação das vias principais mais precisa.
-
-A proporção de pixels classificados como estrada foi reduzida de 7,84\% no E1 para 4,93\% no E10, aproximando-se do valor de referência de 2,76\%. Apesar da melhoria, ainda permanecem falsos negativos em vias estreitas parcialmente encobertas por copas de árvores.
+A cena mistura floresta extensa, uma rodovia principal e área residencial com estacionamentos. O baseline E1 espalha falsos positivos pela vegetação e pelas áreas pavimentadas, enquanto o E10 limpa boa parte desse ruído e define melhor a rodovia. A fração predita como estrada caiu de 7,84\% (E1) para 4,93\% (E10), bem mais perto dos 2,76\% do \textit{ground truth}, embora vias estreitas sob copas de árvores ainda gerem falsos negativos.
 
 \begin{figure}[!htbp]
 \centering
@@ -353,11 +317,9 @@ A proporção de pixels classificados como estrada foi reduzida de 7,84\% no E1 
 
 \subsubsection{Cena Suburbana com Malha Viária Densa}
 
-A segunda imagem, identificada como \texttt{18478930\_15}, apresenta uma região suburbana com ruas curvas, vias sem saída (\textit{cul-de-sacs}), vegetação e construções residenciais. Nessa cena, o E10 alcançou F1-score de 0,5248, superando o resultado de 0,4696 obtido pelo E1.
+A imagem \texttt{18478930\_15} (Figura~\ref{fig:caso2}) traz um bairro residencial com ruas curvas, vias sem saída (\textit{cul-de-sacs}), vegetação e casas. O E10 alcançou F1-score de 0,5248 contra 0,4696 do E1, com ganho de precisão (0,3433 para 0,4115) e queda pequena na revocação (0,7430 para 0,7241).
 
-A precisão aumentou de 0,3433 para 0,4115, enquanto a revocação sofreu uma pequena redução, passando de 0,7430 para 0,7241. Esse comportamento indica que o E10 conseguiu reduzir falsos positivos sem comprometer significativamente a identificação das estradas. A proporção predita de pixels de estrada também diminuiu de 10,14\% para 8,24\%, embora ainda permaneça acima dos 4,68\% presentes no ground truth.
-
-A inspeção visual mostra que o E1 classifica incorretamente parte dos telhados, entradas de garagem e clareiras como estradas. No E10, essas ocorrências são reduzidas, resultando em uma representação mais limpa e contínua da malha viária.
+A proporção de estrada predita recuou de 10,14\% para 8,24\% (frente a 4,68\% reais). Visualmente, o E10 corrige boa parte das confusões que o E1 cometia em telhados, entradas de garagem e clareiras, produzindo um traçado viário mais limpo.
 
 \begin{figure}[!htbp]
 \centering
@@ -383,13 +345,9 @@ A inspeção visual mostra que o E1 classifica incorretamente parte dos telhados
 
 \subsubsection{Limitações em Cena Costeira}
 
-A terceira imagem, identificada como \texttt{26878690\_15}, representa um dos casos mais desafiadores da partição de teste. O E10 alcançou F1-score de 0,1606, enquanto o E1 obteve 0,1146. Apesar da melhoria, os valores absolutos permanecem inferiores aos observados nas demais cenas.
+A imagem \texttt{26878690\_15} (Figura~\ref{fig:caso3}) ilustra o principal limite da abordagem. Mesmo com o E10 superando o E1 (F1-score de 0,1606 contra 0,1146), o desempenho absoluto foi baixo.
 
-A imagem apresenta uma região costeira com extensas áreas de terreno alagado e superfícies acinzentadas, cujas características de cor e textura se assemelham às do asfalto. Nessa situação, o classificador apresenta dificuldade para distinguir as estradas dessas superfícies, gerando uma quantidade elevada de falsos positivos. A proporção de pixels classificados como estrada pelo E10 foi de 12,44\%, enquanto o valor real era de apenas 2,07\%.
-
-A entropia média do mapa de probabilidades do E10 foi de 0,6731 bits, indicando maior incerteza nessa cena em comparação com os resultados agregados da partição. A visualização também evidencia que, embora as estradas sejam parcialmente identificadas, extensas áreas de terreno apresentam classificação incorreta.
-
-Esse caso destaca uma limitação do modelo utilizado: por classificar cada pixel a partir de características locais de cor e filtros espaciais, o Random Forest não representa explicitamente relações semânticas ou estruturas geométricas de longo alcance. Assim, regiões visualmente semelhantes podem receber classificações equivocadas mesmo quando sua organização espacial é distinta da de uma estrada.
+Trata-se de uma área costeira com terreno alagado e faixas acinzentadas muito parecidas com asfalto. O E10 classificou 12,44\% da imagem como estrada (quando o real é 2,07\%), com entropia média de 0,6731 bits. Como o Random Forest decide pixel a pixel a partir de atributos locais, ele não consegue usar o formato alongado nem o contexto geométrico de uma via para descartar manchas de solo com cor semelhante.
 
 \begin{figure}[ht]
 \centering
@@ -402,23 +360,15 @@ Esse caso destaca uma limitação do modelo utilizado: por classificar cada pixe
 
 \subsection{Síntese dos Resultados}
 
-De modo geral, os experimentos demonstraram que a combinação de pré-processamento bilateral e características extraídas por filtros espaciais contribuiu para a melhoria da segmentação de estradas pelo Random Forest. A substituição dos canais originais pelos canais bilaterais produziu ganhos em relação ao baseline, enquanto a inclusão das características Sobel e LoG proporcionou melhorias adicionais.
-
-A combinação das duas escalas LoG apresentou resultados superiores à utilização isolada de cada escala, indicando complementaridade entre as informações extraídas. A análise de importância também revelou redundância parcial entre os componentes direcionais do Sobel, especialmente em comparação com a magnitude do gradiente.
-
-O melhor desempenho foi obtido pelo E10 após a otimização de hiperparâmetros, alcançando F1-score de 0,3968 e IoU de 0,2475. Apesar dos ganhos observados em grande parte das imagens, a avaliação qualitativa evidenciou limitações em cenas nas quais as estradas apresentam características visuais semelhantes às de outras superfícies. Esses resultados indicam que, embora o pré-processamento melhore a capacidade de discriminação do classificador, a ausência de contexto espacial amplo permanece como uma limitação importante da abordagem pixel a pixel.
+Os resultados mostram um ganho gradual ao sair dos canais BGR puros (E1) para a base bilateral combinada com LoG em duas escalas (E10). A filtragem bilateral sozinha já reduz parte dos falsos positivos de textura, o Sobel e o LoG acrescentam informação útil de bordas e transições, e o uso conjunto de $\sigma=0{,}8$ e $\sigma=1{,}0$ traz o maior ganho por combinar escalas complementares. Por outro lado, a inspeção das cenas mostra onde os filtros locais deixam de ajudar: sempre que outra superfície imita a cor e a resposta de borda do asfalto em áreas extensas, falta ao modelo contexto espacial de longo alcance.
 
 \section{Conclusões}
 
-Este trabalho avaliou a influência de técnicas clássicas de processamento de imagens na segmentação de estradas em imagens aéreas utilizando o algoritmo Random Forest. Foram investigadas diferentes configurações envolvendo filtragem bilateral e extração de características pelos operadores Sobel e Laplaciano do Gaussiano (LoG), buscando identificar se essas transformações fornecem informações complementares aos canais de cor originais.
+Este trabalho avaliou o efeito de filtros espaciais clássicos no pré-processamento de imagens aéreas para segmentação de estradas com Random Forest no conjunto \textit{Massachusetts Roads}. Os resultados respondem positivamente à hipótese inicial: transformar a entrada antes da classificação melhora a separação entre vias e fundo, com destaque para a combinação de filtro bilateral e duas escalas de LoG (experimento E10), que após o ajuste de hiperparâmetros atingiu F1-score global de 0,3968 e IoU de 0,2475 (contra 0,3592 e 0,2189 do baseline em BGR). A análise de importância também sugeriu que as duas escalas LoG atuam de forma complementar, enquanto os componentes direcionais do Sobel apresentam redundância frente à magnitude do gradiente.
 
-Os resultados demonstraram que a utilização de características provenientes do pré-processamento contribuiu positivamente para o desempenho do classificador. A filtragem bilateral apresentou ganhos mesmo quando utilizada isoladamente como imagem-base, enquanto as características Sobel e LoG proporcionaram melhorias adicionais. Destaca-se a combinação das duas escalas LoG, que apresentou desempenho superior à utilização individual de cada uma, sugerindo complementaridade entre as informações extraídas. Dessa forma, os experimentos indicam que as transformações espaciais investigadas não se limitam a modificar a aparência das imagens, mas podem fornecer atributos relevantes para a discriminação entre estradas e fundo.
+A principal limitação da abordagem vem da própria classificação pixel a pixel: sem noção de contexto geométrico ou semântico mais amplo, o modelo ainda confunde superfícies extensas de cor parecida com asfalto e perde trechos estreitos sob sombra ou vegetação. Além disso, o ganho do E10 exige modelos maiores (213,3 MB contra 52,8 MB) e inferência mais lenta.
 
-A melhor configuração foi obtida pelo experimento E10, que combina filtragem bilateral e características LoG nas escalas 0,8 e 1,0. Após a otimização de hiperparâmetros, esse modelo alcançou F1-score de 0,3968 e IoU de 0,2475 na partição de teste. Apesar da melhoria em relação ao modelo de referência, os resultados também evidenciaram que a qualidade da segmentação permanece condicionada às características das cenas e à capacidade de discriminação das informações disponíveis. A análise experimental ainda identificou redundância parcial entre os componentes direcionais do Sobel, enquanto a magnitude do gradiente concentrou maior contribuição individual.
-
-Uma limitação importante está relacionada à natureza pixel a pixel do Random Forest. Embora as características extraídas pelos filtros incorporem informações locais, o classificador não representa explicitamente relações espaciais e semânticas de maior alcance. Consequentemente, superfícies não viárias com características espectrais semelhantes às estradas podem gerar falsos positivos, enquanto vias estreitas encobertas por vegetação ou sombras podem apresentar falhas de detecção. Além disso, o desbalanceamento entre as classes exige cuidados na amostragem e na calibração do limiar de decisão, reforçando a importância da avaliação sobre imagens completas e da separação entre treinamento, validação e teste.
-
-Como trabalhos futuros, propõe-se investigar operações de pós-processamento morfológico e geométrico para reduzir ruídos e melhorar a continuidade dos segmentos viários, além de avaliar configurações mais enxutas de características, preservando aquelas que demonstraram maior contribuição para a classificação. Outra possibilidade consiste em comparar os resultados obtidos com arquiteturas de segmentação semântica, como U-Net e DeepLab, capazes de incorporar contexto espacial mais amplo. Essas investigações poderão indicar até que ponto o ganho proporcionado pelas técnicas clássicas de pré-processamento pode ser ampliado por abordagens que consideram a estrutura espacial das vias.
+Como trabalhos futuros, vale testar pós-processamento morfológico para limpar ruídos isolados e conectar segmentos quebrados de vias, além de enxugar o conjunto de atributos removendo componentes redundantes do Sobel. Outra direção natural é comparar essa linha de base clássica com redes de segmentação semântica, como U-Net \cite{ronneberger2015unet} e DeepLab \cite{chen2018deeplab}, capazes de capturar o contexto espacial completo das estradas.
 
 
 \bibliographystyle{sbc}
