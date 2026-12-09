@@ -1,4 +1,4 @@
-# Segmentação de Estradas com Pré-processamento e Random Forest
+# Segmentação de Estradas com Pré-processamento via filtros espacias e Random Forest
 
 Documentação das decisões do projeto de segmentação de estradas em imagens aéreas — desde os testes iniciais com limiarização de Otsu até a montagem dos experimentos (E1–E10) com Random Forest.
 
@@ -179,81 +179,196 @@ A ideia da ablação é mudar um fator de cada vez:
 
 ---
 
-## 5. Organização dos dados, amostragem e treinamento
+## 5. Organização dos dados, amostragem e decisões do pipeline Random Forest
 
-### 5.1 Estrutura em disco e formatos
+### 5.1 Estrutura em disco, integridade das partições e ajuste final do bilateral
 
-Os resultados pré-processados ficam salvos em `output/` (no notebook, `OUTPUT_FOLDER = "/content/output/"`), preservando o nome-base das imagens originais e as partições `train`, `val` e `test` do `metadata.csv`:
+Foi mantida a divisão oficial do *Massachusetts Roads Dataset* definida em `metadata.csv`, totalizando **1.171 imagens** de `1500×1500` pixels:
+- **`train`:** 1.108 imagens;
+- **`val`:** 14 imagens completas (31,5 milhões de pixels; `GT Road% = 6,90%`);
+- **`test`:** 49 imagens completas (110,25 milhões de pixels; `GT Road% = 4,70%`).
+
+Antes do treinamento (Etapa 0 — `verify_dataset_integrity`), o pipeline valida a ausência de sobreposição entre partições ($\text{train} \cap \text{val} = \emptyset$, $\text{train} \cap \text{test} = \emptyset$, $\text{val} \cap \text{test} = \emptyset$) e o pareamento 1-para-1 entre imagens originais, máscaras binárias e mapas pré-processados.
+
+Os arquivos pré-processados são gerados por `src/scripts/preprocess_dataset_images.py` e gravados em `output/`, preservando o nome-base de cada imagem e as partições `train`, `val` e `test`:
 
 ```text
 dataset/
 ├── metadata.csv
 ├── tiff/ ...
 └── output/
-    ├── Sobel/{train,val,test}/            -> .npz com chaves "gx", "gy", "magnitude"
-    ├── LoG0_8/{train,val,test}/           -> .npy (H, W) com sinal preservado
-    ├── LoG1_0/{train,val,test}/           -> .npy (H, W) com sinal preservado
-    └── Bilateral_d2_0_r20/{train,val,test}/ -> .npy ou .npz (H, W, 3) em BGR
+    ├── Sobel/{train,val,test}/              -> .npz com chaves "gx", "gy", "magnitude" (float32)
+    ├── LoG0_8/{train,val,test}/             -> .npy (H, W) em float32 com sinal preservado
+    ├── LoG1_0/{train,val,test}/             -> .npy (H, W) em float32 com sinal preservado
+    └── Bilateral_d1_0_r20/{train,val,test}/ -> .npy ou .npz (H, W, 3) em BGR (float32)
 ```
 
-Os carregadores (`load_preprocessed_dataset`, `get_preprocessed_features`, `load_experiment_preprocessed`, `build_pixel_features` e `build_rf_dataset`) indexam apenas os arquivos necessários para o experimento escolhido (definido em `RF_EXPERIMENTS`), carregam cada imagem sob demanda, validam dimensões e rejeitam `NaN`/`Inf`.
+**Decisões de pré-processamento consolidadas na execução final (conforme `Artigo/LaTeX/main.tex`):**
+- **Bilateral com $\sigma_{\text{space}} = 1{,}0$ e $\sigma_{\text{color}} = 20$ (`Bilateral_d1_0_r20`):** embora a varredura da Seção 3.7 tenha avaliado $\sigma_{\text{space}} = 2{,}0$, os testes da Seção 3.6 mostraram retorno fortemente decrescente — aumentar $\sigma_{\text{space}}$ apenas elevava o custo computacional sem ganho proporcional de separabilidade ou segmentação, enquanto $\sigma_{\text{color}}$ mais altos suavizavam demais. Assim, a produção dos 1.171 arquivos de entrada dos experimentos `E6`–`E10` adotou `σ_space = 1,0` e `σ_color = 20` nos 3 canais BGR.
+- **Sobel e LoG com sinal preservado:** `Sobel` extrai $(G_x, G_y, G_m = \sqrt{G_x^2 + G_y^2})$ e `LoG` extrai as escalas $\sigma = 0{,}8$ e $\sigma = 1{,}0$ em `float32` mantendo valores positivos e negativos (para que o classificador diferencie ambos os lados das transições de intensidade). Nos experimentos `E7`–`E10`, esses mapas são concatenados aos canais bilaterais `(B', G', R')`.
+- **Carregamento sob demanda e validação:** os carregadores em `src/model/data_preparation.py` (`load_preprocessed_dataset`, `get_preprocessed_features`, `load_experiment_preprocessed`, `build_pixel_features` e `build_rf_dataset`) indexam apenas os arquivos necessários para o experimento ativo, validam dimensões `(H, W)` e rejeitam `NaN`/`Inf`.
 
-### 5.2 Amostragem de pixels
+### 5.2 Amostragem pareada via manifesto único (`sampling_manifest`)
 
-A função `sample_pixels()` sorteia sem reposição até **200 pixels de estrada** e **600 de fundo** por imagem (proporção **1:3**, máximo de 800 pixels por imagem). Se uma imagem tiver menos pixels disponíveis de uma classe, pega todos os que existirem.
+A função `sample_pixels()` sorteia sem reposição até **200 pixels de estrada** e **600 de fundo** por imagem (proporção **1:3**, máximo de 800 pixels por imagem). Se uma imagem tiver menos pixels disponíveis de uma classe, todos os pixels existentes são aproveitados. Sobre as 1.108 imagens de `train`, a amostra totaliza até **886.400 pixels** (`221.600` de estrada e `664.800` de fundo).
 
-- **Por que por imagem:** evita que poucas imagens dominem o treino e mantém o custo computacional viável.
-- **Consequência prática:** no conjunto de treino amostrado, a classe estrada passa a ser **25%** (contra ~5% reais). Por isso não devemos misturar `class_weight="balanced_subsample"` logo de início, e precisamos calibrar o limiar de probabilidade (`predict_proba`) na validação antes de rodar o teste.
+Para garantir comparação justa entre `E1`–`E10`, o pipeline utiliza um **manifesto único de amostragem** (`sampling_manifest_<split>_r200_b600_s42.npz`):
+- **Determinismo por imagem:** a semente de cada imagem é derivada por hash **SHA-256** de `(split, image_id, random_state=42)`, tornando o sorteio imune à ordem de listagem dos arquivos.
+- **Pareamento estrito:** as coordenadas 2D `(row, col)` gravadas no manifesto são reutilizadas em todos os dez experimentos — logo, `E1`–`E10` treinam exatamente nos mesmos pixels e rótulos, variando apenas o vetor de atributos.
+- **Cache em disco (`.npz`):** os arrays `X` e `y` extraídos em passagem única ficam em cache (`<results_dir>/cache/`), evitando releituras repetidas durante o treino e o tuning.
+- **Consequência prática do balanceamento 1:3:** como a classe estrada sobe para **25%** no treino (contra ~5% reais), mantém-se `class_weight=None` na comparação controlada e calibra-se o **limiar de decisão** sobre `predict_proba` na validação completa antes de avaliar o teste.
 
-### 5.3 Configuração do Random Forest e avaliação
+### 5.3 Configuração do Random Forest e decisões de hiperparâmetros
 
-Configuração base para comparar E1–E10 em igualdade de condições:
+Configuração de referência (`BASELINE_HYPERPARAMETERS` em `src/model/config.py`) utilizada em igualdade de condições na comparação controlada `E1`–`E10`:
 
 ```python
-RandomForestClassifier(
-    n_estimators=300,
-    max_features="sqrt",
-    min_samples_leaf=1,
-    random_state=42,
-    n_jobs=-1,
-)
+BASELINE_HYPERPARAMETERS = {
+    "n_estimators": 300,
+    "max_features": "sqrt",
+    "max_depth": 20,
+    "min_samples_split": 2,
+    "min_samples_leaf": 2,
+    "random_state": 42,
+    "n_jobs": -1,
+    "class_weight": None,
+}
 ```
 
-*(Na validação, podemos testar também variações em `max_depth`, `min_samples_split` e `class_weight`.)*
+| Parâmetro | Valor escolhido | Justificativa da decisão |
+|---|---|---|
+| `n_estimators` | `300` | Estabiliza a variância das probabilidades por pixel sem tornar o treino ou o arquivo serializado proibitivos; aumentar para `500` na Etapa 2 não superou a regularização de profundidade. |
+| `max_depth` | `20` (base) / `12`–`16` (tuning) | Limitar a profundidade evita explosão de memória RAM/VRAM sobre 886.400 pixels e reduz sobreajuste a ruído local; na Etapa 2, árvores mais rasas (`12` ou `16`) generalizaram melhor em 7 de 8 modelos e reduziram o tempo de treino de `22–30 s` para `13–17 s`. |
+| `min_samples_leaf` | `2` (base) / `2`–`5` (tuning) | Impede folhas unitárias sensíveis a ruído espectral, produzindo probabilidades mais suaves para calibração de limiar e análise de entropia. |
+| `max_features` | `"sqrt"` | Padrão de decorrelação entre árvores em Random Forest (`1` atributo em `E1`/`E6` com 3 canais; `2` nos demais com 4–6 canais). Na Etapa 2, testou-se também `0.5`. |
+| `class_weight` | `None` | A amostragem estratificada 1:3 já eleva a classe minoritária para 25%; aplicar pesos extras distorceria ainda mais as probabilidades preditas (mantido apenas como candidato `cpu_only` no tuning). |
+| `random_state` | `42` | Reprodutibilidade do treinamento e da *Permutation Importance* entre execuções. |
+| Backend (`RFModelWrapper`) | GPU (**RAPIDS cuML**) com fallback CPU (**scikit-learn**) | Mantém a mesma interface de treino, inferência e serialização (`.joblib`), acelerando drasticamente os 10 experimentos e o tuning no Google Colab com GPU NVIDIA. |
 
-**Regras de avaliação:**
-1. O conjunto retornado por `build_rf_dataset()` serve para treinar e fazer checagens rápidas, **não** para reportar a métrica final de segmentação.
-2. A avaliação final deve ser feita em **todos os pixels** de cada imagem (em lotes/batches se precisar economizar RAM), remontando a máscara `(H, W)`.
-3. Métricas principais: **IoU**, **Precision**, **Recall** e **F1** (além de acompanhar o *Pred Ratio*, tempo de treino/inferência e, se couber, Specificity e AP). Acurácia não serve aqui porque prever tudo como fundo já daria ~95%.
-4. Para concluir se há redundância (ex.: entre `LoG(0.8)` e `LoG(1.0)`), priorizamos a comparação pareada entre experimentos e a correlação entre as features na validação, usando `feature_importances_` apenas como apoio.
+**Otimização de hiperparâmetros em `val` (Etapa 2):**
+Na busca em `val` (`TUNING_CANDIDATES`), foram avaliadas variações em `max_depth` (`12`, `16`, `20`, `28`), `min_samples_leaf` (`1`, `2`, `5`, `10`), `n_estimators` (`300`, `500`), `max_features` (`"sqrt"`, `0.5`) e opções específicas de CPU (`max_depth=None` e `class_weight="balanced"`). A otimização foi executada para **8 dos 10 experimentos** (`E1`, `E2`, `E3`, `E5`, `E6`, `E7`, `E8`, `E10`), deixando de fora `E4` e `E9` por apresentarem desempenho inferior às demais variações com LoG na Etapa 1.
 
----
+### 5.4 Protocolo de avaliação, calibração de limiar e análise da incerteza
 
-## 6. Detalhes do notebook e pontos que precisamos corrigir
-
-Ao revisar o `Trabalho_Final_PI_2026_2.ipynb` e os `.md` antigos, encontramos alguns bugs e inconsistências para arrumar antes da entrega:
-
-**No notebook (`Trabalho_Final_PI_2026_2.ipynb`):**
-- **Célula 0:** `TEST_LABELS_FOLDER` está definida duas vezes (a segunda aponta para `train_labels` — renomear para `TRAIN_LABELS_FOLDER`).
-- **Célula 4 (`load_dataset_random`):** não define `random.seed`, então cada execução sorteia imagens diferentes. Para reproduzir, vale fixar a semente ou salvar a lista de imagens. Também vale conferir se `load_dataset` não está pulando arquivos silenciosamente comparando com o total do `metadata.csv`.
-- **Célula 6 vs. 18:** `butterworth_high_pass` na célula 6 usa a fórmula gaussiana; o Butterworth de verdade está na célula 18 (`butterworth_high_pass_configurable`). Remover ou renomear a versão antiga.
-- **Célula 10:** define `bhattacharyya_distance` e `class_histograms`, que não entraram nas tabelas finais (só limpeza).
-- **Célula 26 vs. 41 (varredura de `σ_space`):** a célula 41 chama `bilateral_filter` passando imagem 2D em cinza, mas a função da célula 26 exige 3 canais e dá `ValueError`. A saída salva veio de uma versão anterior da função; precisa separar `bilateral_filter_gray` e `bilateral_filter_rgb` (ou adaptar a função) se formos reexecutar.
-- **Célula 34:** termina em `NameError` (`SIGMA_VALUES` não definida), deixando a tabela de 500 imagens com *GT/Pred Ratio* sem saída salva no notebook.
-- **Conversão para cinza e padding:** `convert_2_gray` usa média aritmética (`np.mean`) truncada para `uint8`, e Sobel/Laplaciano usam padding zero (criando uma borda artificial de 1 pixel, ~0,27% da imagem). Vale deixar isso explícito no texto final.
-
-**Nos arquivos de anotação antigos:**
-- Na `TABELA_DOS_EXPERIMENTOS.md`: `Bilateral + Sobel` está marcado como `E6` (duplicado; deveria ser **E7**), o propósito cita `E3 versus E7` onde deveria ser **E3 × E8**, os canais bilaterais estão listados como `R', G', B'` em vez de `B', G', R'`, e o exemplo de amostragem fala em `200/800 (1:4)` enquanto a implementação usa `200/600 (1:3)`.
-- Na `Construção_do_Dataset_e_Treinamento_Random_Forest.md`: a Seção 5.5 mistura a assinatura de `load_experiment_preprocessed()` com a descrição de `build_rf_dataset()`.
-- Na `Análise dos resultados.md`: a legenda da LoG diz "média ± variância" (o código usa desvio padrão), a tabela de `σ_space` fixa `Kernel=9x9` no cabeçalho (quando varia de 3×3 a 17×17), e falta no notebook o código/saída que gerou a varredura de `σ_color` em cinza e as execuções de 49 e 120 imagens da LoG.
+1. **Separação estrita sem vazamento:** treino exclusivamente em `train`; seleção de limiar e hiperparâmetros exclusivamente em `val`; avaliação final única em `test`.
+2. **Inferência em imagens completas por lotes:** em `val` e `test`, cada imagem (`1500×1500 = 2,25M` pixels) é avaliada integralmente em blocos de **`250.000` pixels** (`batch_size`), reconstruindo `prob_map` sem estourar a RAM. O conjunto amostrado de `val` serve apenas como diagnóstico auxiliar (`sampled_val_f1_t050`), nunca como métrica principal.
+3. **Calibração e congelamento do limiar em `val`:** varrem-se **17 limiares** (`THRESHOLD_GRID = 0,10; 0,15; ...; 0,90`), fixando o limiar $t^*$ que maximiza o `F1-score` global em `val` (`0,50` em `E1`; `0,55` em `E2`–`E8`; `0,60` em `E9`–`E10`) para uso congelado em `test`.
+4. **Métricas quantitativas e custo:** reportam-se **Precision**, **Recall**, **F1-score**, **IoU** e **Pred Road%** frente ao **GT Road%**, tanto na agregação **global (*micro*)** quanto **por imagem (*macro*, `média ± dp`)**, além de tempo de treino, tempo médio de inferência por imagem, pico de RAM e tamanho do modelo em disco.
+5. **Análise descritiva da incerteza (`prob_map`):** sobre as probabilidades contínuas de todas as imagens de `val` e `test`, calcula-se em passagem única exata (`ProbMomentsAccumulator` em `src/metrics.py`) a **entropia binária de Shannon** $H(p) = -p\log_2(p) - (1-p)\log_2(1-p)$ (média global, restrita a pixels de estrada e restrita ao fundo), juntamente com média, desvio padrão, **assimetria** (*skewness*) e **curtose em excesso** (*excess kurtosis*).
+6. **Importância de características e análise qualitativa:** a relevância de cada atributo é avaliada por **MDI** (*Mean Decrease in Impurity*) e **Permutation Importance** (5 repetições em `val`, medindo a queda de `F1`). Na Etapa 3, um callback em *streaming* (`on_image_evaluated`) gera e salva painéis qualitativos de 6 colunas (**Original RGB**, **Ground Truth**, **Probabilidade**, **Entropia $H(p)$**, **Predição** e **Mapa de Erros TP/FP/FN/TN**) para todas as **49 imagens de `test`** separadas por experimento, sem acumular imagens em RAM.
 
 ---
 
-## 7. Checklist do que ainda falta fazer
+## 6. Implementação e como executar os experimentos
 
-- [ ] Anexar ou implementar no repositório os scripts que gravam `output/` (Sobel, LoG 0.8, LoG 1.0 e Bilateral) e as funções `build_rf_dataset()`, `sample_pixels()` e `build_pixel_features()`.
-- [ ] Confirmar no código de gravação se Sobel e LoG nos experimentos E7–E10 são calculados sobre a imagem **original** ou sobre a **bilateral** (isso muda a interpretação de comparações como E3 × E8), e se o Sobel salvo foi normalizado ou não.
-- [ ] Conferir no `metadata.csv` a contagem exata de imagens em `train`, `val` e `test` (se `val` tiver poucas imagens, a escolha do limiar terá mais variância).
-- [ ] Rodar o treinamento e a avaliação completa de **E1–E10** (treinar no `train`, ajustar hiperparâmetros e limiar no `val`, e avaliar uma única vez no `test` em imagens inteiras).
-- [ ] Calcular a correlação entre `LoG(0,8)` e `LoG(1,0)` nos pixels de validação e checar sensibilidade a `max_features="sqrt"` (que vira `1` quando $C=3$ em E1/E6 e `2` quando $C \in \{4,5,6\}$ nos demais).
-- [ ] Documentar no texto final: justificativa para $\sigma_{\text{LoG}} \in \{0{,}8, 1{,}0\}$ (ex.: medindo largura das estradas com `cv2.distanceTransform`), justificativa para $\sigma_{\text{space}} = 2{,}0$ e $\sigma_{\text{color}} = 20$, motivo de usar Random Forest em vez de uma CNN, e versões das bibliotecas/hardware usados.
+### 6.1 Arquitetura do código no repositório
+
+```text
+trab_final/
+├── Artigo/
+│   └── main.tex                                 # Artigo completo no padrão SBC
+├── notebooks/
+│   ├── Trabalho_Final_PI_2026_2.ipynb           # Exploração inicial (Otsu, Fisher, varreduras)
+│   └── Random_Forest_Experimentos_Colab.ipynb   # Pipeline completo E1–E10 para Google Colab (GPU/CPU)
+├── src/
+│   ├── common.py                                # Utilitários de leitura e conversão de imagens
+│   ├── spatial_filters.py                       # Implementações de Sobel, LoG e Bilateral
+│   ├── frequency_filters.py                     # Filtros no domínio da frequência (Fase 1)
+│   ├── metrics.py                               # IoU, F1, Precision, Recall, H(p) e ProbMomentsAccumulator
+│   ├── model/
+│   │   ├── config.py                            # Catálogo E1–E10, amostragem, grade de limiares e hiperparâmetros
+│   │   ├── data_preparation.py                  # Manifesto SHA-256, amostragem 1:3, cache .npz e features
+│   │   ├── model.py                             # RFModelWrapper (cuML GPU / scikit-learn CPU) + MDI/Permutation
+│   │   ├── evaluation.py                        # Inferência em lotes, avaliação completa e callback streaming
+│   │   └── reporting.py                         # Gráficos, painéis 6 colunas, REPORT.md e mesclagem incremental
+│   └── scripts/
+│       ├── preprocess_dataset_images.py         # Gera output/{Sobel,LoG0_8,LoG1_0,Bilateral_d1_0_r20}
+│       └── experiments/
+│           ├── evaluate_LoG_sigmas.py           # Varredura de σ da LoG
+│           └── run_rf_experiments.py            # CLI modular completo do pipeline Random Forest
+├── tests/
+│   ├── test_rf_pipeline.py                      # Testes ponta a ponta, sintaxe do notebook e mesclagem CSV/JSON
+│   └── test_sampling_audit.py                   # Auditoria de determinismo e pareamento do sampling_manifest
+├── rf_resultados_completos/                     # Artefatos finais executados (CSVs, figuras, painéis, REPORT.md)
+├── METODOLOGIA.md                               # Documentação detalhada da metodologia
+├── RESULTADOS.md                                # Análise quantitativa e qualitativa dos resultados
+└── CONCLUSÃO.md                                 # Síntese conclusiva e trabalhos futuros
+```
+
+### 6.2 Execução via script Python (CLI local)
+
+O script `src/scripts/experiments/run_rf_experiments.py` executa todo o pipeline ou etapas individuais via `--stage` (`verify`, `prepare_cache`, `compare_val`, `tune_val`, `eval_test`, `report`, `export_colab`, `all`):
+
+```bash
+# 1. Verificar integridade do dataset e dos pré-processamentos (Etapa 0)
+python -m src.scripts.experiments.run_rf_experiments \
+  --stage verify --experiments all --bilateral-dirname Bilateral_d1_0_r20
+
+# 2. Executar Etapa 1 (treino em train + validação completa e calibração de limiar em val)
+python -m src.scripts.experiments.run_rf_experiments \
+  --stage compare_val --experiments all --backend auto --resume \
+  --bilateral-dirname Bilateral_d1_0_r20 --results-dir results/rf
+
+# 3. Executar Etapa 2 (otimização de hiperparâmetros em val)
+python -m src.scripts.experiments.run_rf_experiments \
+  --stage tune_val --tune-experiments E1 E2 E3 E5 E6 E7 E8 E10 \
+  --backend auto --resume --results-dir results/rf
+
+# 4. Executar Etapa 3 (avaliação final única nas 49 imagens de test) e Etapa 4 (gráficos + REPORT.md)
+python -m src.scripts.experiments.run_rf_experiments \
+  --stage eval_test --experiments all --backend auto --resume --results-dir results/rf
+python -m src.scripts.experiments.run_rf_experiments \
+  --stage report --experiments all --results-dir results/rf
+```
+
+**Flags úteis do CLI:**
+- `--experiments E1 E2 E6` (ou `all`): permite rodar blocos parciais sem sobrescrever experimentos já salvos, pois todos os arquivos consolidados (`summary_val.csv`, `summary_test.csv`, `tuning_val.csv`, `tuned_best_configs.json`, `summary_test_tuned.csv`) usam **mesclagem incremental ordenada de `E1` a `E10`**.
+- `--backend auto|gpu|cpu`: seleciona RAPIDS cuML em GPU quando disponível ou scikit-learn em CPU.
+- `--n-estimators`, `--max-depth`, `--min-samples-leaf`, `--batch-size`, `--n-road`, `--n-background`, `--seed`: sobrescrevem parâmetros padrão de `src/model/config.py`.
+- `--stage export_colab --export-colab-dir <dir> --include-val-test-files`: gera um pacote enxuto com o cache amostrado de treino/validação e os arquivos de `val`/`test` para upload rápido no Colab.
+
+**Testes automatizados:**
+```bash
+python -m unittest tests/test_rf_pipeline.py tests/test_sampling_audit.py -v
+```
+
+### 6.3 Execução via Notebook no Google Colab (`notebooks/Random_Forest_Experimentos_Colab.ipynb`)
+
+O notebook `notebooks/Random_Forest_Experimentos_Colab.ipynb` é autocontido (25 células) e reproduz integralmente o pipeline com aceleração por GPU e proteção contra desconexões de sessão:
+
+1. **Parâmetros na Célula 1 (formulário Colab):**
+   - `USE_GPU = True`: detecta a GPU NVIDIA via `nvidia-smi` e instala `cuml-cu12` automaticamente quando necessário.
+   - `DATA_MODE`: suporta `"drive_full"` (padrão, com dataset + `output/` no Google Drive ou extraído para o SSD local da VM via `EXTRACT_TO_DRIVE = False` para evitar gargalos de I/O do Drive FUSE), `"colab_light_bundle"` e `"local_workspace"`.
+   - `AUTO_DOWNLOAD_KAGGLE_DATASET = True` e `SAVE_DATASET_TO_DRIVE = False`: baixa o *Massachusetts Roads* via `kagglehub` diretamente no disco local rápido do Colab quando não está no Drive.
+   - `BILATERAL_DIRNAME = "Bilateral_d1_0_r20"`, `EXPERIMENTS_TO_RUN = "all"` (ou subconjuntos como `"E3,E4"`), `N_ROAD = 200`, `N_BACKGROUND = 600`, `RANDOM_STATE = 42`, `N_ESTIMATORS = 300`, `MAX_DEPTH = 20`, `MIN_SAMPLES_LEAF = 2`, `BATCH_SIZE = 250000`.
+   - `RESUME = True`, `RUN_HYPERPARAM_TUNING = True`, `RUN_FINAL_TEST = True`.
+2. **Robustez em sessões longas:**
+   - Checkpointing individual no Drive (`val_results/<exp>_summary.json`, `test_results/<exp>_summary.json`, `models/<exp>_rf.joblib`).
+   - Persistência incremental com mesclagem (`merge_and_save_csv` e `merge_and_save_json_dict`) para permitir rodar `EXPERIMENTS_TO_RUN` em blocos sem perder resultados anteriores.
+   - Salvamento em *streaming* de todos os 49 painéis qualitativos por experimento em `figures/qualitative_test/<exp>/` (exibindo inline apenas os 3 primeiros).
+
+---
+
+## 7. Resumo dos resultados obtidos (`test`) e artefatos
+
+Os resultados completos das 49 imagens de `test` (110,25 milhões de pixels) estão registrados em `rf_resultados_completos/` e analisados em detalhe em `RESULTADOS.md`, `CONCLUSÃO.md` e `Artigo/LaTeX/main.tex`:
+
+| Exp. | Configuração | Limiar ( $t^*$ ) | F1 (`test`) | IoU (`test`) | Precisão | Revocação | Estrada predita (%) | F1 ajustado (Etapa 2) | IoU ajustado |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| E1 | Original (B,G,R) | 0,50 | 0,3592 | 0,2189 | 0,2551 | 0,6067 | 11,17 | 0,3594 | 0,2191 |
+| E2 | Original + Sobel | 0,55 | 0,3756 | 0,2312 | 0,2827 | 0,5595 | 9,30 | 0,3758 | 0,2314 |
+| E3 | Original + LoG(0,8) | 0,55 | 0,3726 | 0,2290 | 0,2756 | 0,5748 | 9,80 | 0,3775 | 0,2326 |
+| E4 | Original + LoG(1,0) | 0,55 | 0,3715 | 0,2281 | 0,2747 | 0,5737 | 9,81 | — | — |
+| E5 | Original + LoG(0,8, 1,0) | 0,55 | 0,3809 | 0,2353 | 0,2845 | 0,5763 | 9,52 | 0,3831 | 0,2369 |
+| E6 | Bilateral (B',G',R') | 0,55 | 0,3762 | 0,2316 | 0,2793 | 0,5759 | 9,69 | 0,3768 | 0,2321 |
+| E7 | Bilateral + Sobel | 0,55 | 0,3897 | 0,2420 | 0,2909 | 0,5899 | 9,53 | 0,3888 | 0,2413 |
+| E8 | Bilateral + LoG(0,8) | 0,55 | 0,3862 | 0,2393 | 0,2834 | 0,6057 | 10,04 | 0,3896 | 0,2419 |
+| E9 | Bilateral + LoG(1,0) | 0,60 | 0,3864 | 0,2395 | 0,2989 | 0,5466 | 8,59 | — | — |
+| **E10** | **Bilateral + LoG(0,8, 1,0)** | **0,60** | **0,3960** | **0,2469** | **0,3104** | **0,5471** | **8,28** | **0,3968** | **0,2475** |
+
+**Principais conclusões experimentais:**
+- **Bilateral + LoG multiescala (`E10`) foi a melhor configuração:** superou o baseline `E1` em **44 das 49 imagens** de `test`, atingindo após o tuning (`medium_d16_l2_n300`) `F1 = 0,3968`, `IoU = 0,2475` e precisão de `0,3148` (`+0,0376` em F1 e `+0,0286` em IoU sobre `E1`), reduzindo a superestimação de estrada de `11,17%` para `8,01%` (frente a `4,70%` reais).
+- **Sinergia multiescala vs. redundância parcial:** pela *Permutation Importance*, `LoG(0,8)` e `LoG(1,0)` têm impacto de `~0,055–0,060` quando isoladas, mas saltam para `0,178–0,206` quando combinadas (`E5` e `E10`); já no Sobel (`E2`/`E7`), a `Magnitude` concentra quase todo o ganho (`0,0266`/`0,0287`), apontando redundância parcial em `Gx` e `Gy`. O canal azul (`B`/`B'`) foi o atributo de cor mais relevante em todos os 10 modelos (`36%–52%` de MDI).
+- **Redução da incerteza:** a entropia média global $H(p)$ caiu de `0,5176` bits (`E1`) para `0,4579` (`E8`) e `0,4653` (`E10`), com entropia sistematicamente maior nos pixels de estrada (`0,81–0,85` bits) do que no fundo (`0,44–0,50` bits), acompanhada por aumento da assimetria (`1,619` → `1,746`) e da curtose em excesso (`1,387` → `1,892`).
+
+
