@@ -2,8 +2,6 @@
 
 Documentação das decisões do projeto de segmentação de estradas em imagens aéreas — desde os testes iniciais com limiarização de Otsu até a montagem dos experimentos (E1–E10) com Random Forest.
 
-> **Nota de estado:** este arquivo reúne o que está no notebook `Trabalho_Final_PI_2026_2.ipynb` e nas anotações dos experimentos. Os scripts de geração das features em disco (`output/...`), o `build_rf_dataset()` e o treinamento/avaliação final do Random Forest ainda precisam ser adicionados ao repositório.
-
 ---
 
 ## 1. Sobre o problema
