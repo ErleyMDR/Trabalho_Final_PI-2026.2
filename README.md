@@ -4,6 +4,32 @@ Documentação das decisões do projeto de segmentação de estradas em imagens 
 
 ---
 
+## Sumário
+
+1. [Sobre o problema](#1-sobre-o-problema)
+2. [Resumo das decisões](#2-resumo-das-decisões)
+3. [Fases 1 e 2: testes com Otsu e escolha dos filtros](#3-fases-1-e-2-testes-com-otsu-e-escolha-dos-filtros)
+   - [3.1 Por que começamos com Otsu](#31-por-que-começamos-com-otsu)
+   - [3.2 Fisher vs. IoU](#32-fisher-vs-iou)
+   - [3.3 Comparação inicial de 9 abordagens (10 imagens aleatórias)](#33-comparação-inicial-de-9-abordagens-10-imagens-aleatórias)
+   - [3.4 Varredura de σ na LoG (49, 120 e 500 imagens)](#34-varredura-de-σ-na-log-49-120-e-500-imagens)
+   - [3.5 Filtro bilateral em cinza — variação de `σ_color` (100 imagens, `σ_space = 2.0`, kernel 9×9)](#35-filtro-bilateral-em-cinza--variação-de-σ_color-100-imagens-σ_space--20-kernel-99)
+   - [3.6 Filtro bilateral em cinza — variação de `σ_space` (150 imagens, `σ_color = 20`)](#36-filtro-bilateral-em-cinza--variação-de-σ_space-150-imagens-σ_color--20)
+   - [3.7 Filtro bilateral em BGR (100 imagens, `σ_space = 2.0`, kernel 9×9)](#37-filtro-bilateral-em-bgr-100-imagens-σ_space--20-kernel-99)
+4. [Desenho dos experimentos com Random Forest (E1–E10)](#4-desenho-dos-experimentos-com-random-forest-e1e10)
+5. [Organização dos dados, amostragem e decisões do pipeline Random Forest](#5-organização-dos-dados-amostragem-e-decisões-do-pipeline-random-forest)
+   - [5.1 Estrutura em disco, integridade das partições e ajuste final do bilateral](#51-estrutura-em-disco-integridade-das-partições-e-ajuste-final-do-bilateral)
+   - [5.2 Amostragem pareada via manifesto único (`sampling_manifest`)](#52-amostragem-pareada-via-manifesto-único-sampling_manifest)
+   - [5.3 Configuração do Random Forest e decisões de hiperparâmetros](#53-configuração-do-random-forest-e-decisões-de-hiperparâmetros)
+   - [5.4 Protocolo de avaliação, calibração de limiar e análise da incerteza](#54-protocolo-de-avaliação-calibração-de-limiar-e-análise-da-incerteza)
+6. [Implementação e como executar os experimentos](#6-implementação-e-como-executar-os-experimentos)
+   - [6.1 Arquitetura do código no repositório](#61-arquitetura-do-código-no-repositório)
+   - [6.2 Execução via script Python (CLI local)](#62-execução-via-script-python-cli-local)
+   - [6.3 Execução via Notebook no Google Colab (`notebooks/Random_Forest_Experimentos_Colab.ipynb`)](#63-execução-via-notebook-no-google-colab-notebooksrandom_forest_experimentos_colabipynb)
+7. [Resumo dos resultados obtidos (`test`) e artefatos](#7-resumo-dos-resultados-obtidos-test-e-artefatos)
+
+---
+
 ## 1. Sobre o problema
 
 A tarefa é uma segmentação binária, pixel a pixel, sobre o dataset **Massachusetts Roads** ([`balraj98/massachusetts-roads-dataset`](https://www.kaggle.com/datasets/balraj98/massachusetts-roads-dataset/)): `1` para estrada e `0` para fundo. As imagens têm `1500×1500` pixels (2,25 milhões de pixels por imagem).
